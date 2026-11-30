@@ -29,12 +29,12 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 // The Hermes plugin that reads the quotas (the hermes-plugin/pedila folder of this repository).
 const QUOTA_PLUGIN = 'pedila'
 const QUOTA_PLUGIN_SOURCE = 'ElKiro1311/pedila/hermes-plugin/pedila'
-const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter']
-// The plugin version this Pedila knows how to show in full (1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
+const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter', 'apinex']
+// The plugin version this Pedila knows how to show in full (1.8.0: APInex; 1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
 // 1.4.0: the models used with each API; 1.3.0: DeepSeek and Openference; 1.2.0: every key of a provider, and OpenCode
 // Go with decimals). With an earlier one, updating it is offered. From 1.2.0 on its calculation reloads by itself
 // (without restarting Hermes).
-const QUOTA_PLUGIN_WANT = '1.7.0'
+const QUOTA_PLUGIN_WANT = '1.8.0'
 const QUOTA_PLANS = ['go', 'go-teams', 'go-plus']
 const INSTALL_TIMEOUT = 180000
 
@@ -49,6 +49,7 @@ function paidKindOf(u) {
     if (h === 'api.deepseek.com') { return 'deepseek' }
     if (h === 'api.openference.com') { return 'openference' }
     if (h === 'orcarouter.ai' || h.endsWith('.orcarouter.ai')) { return 'orcarouter' }
+    if (h === 'apinex.bond' || h.endsWith('.apinex.bond')) { return 'apinex' }
   } catch {}
   return null
 }
@@ -134,6 +135,20 @@ function quotaData(j) {
         usage: { requests: count(au.requests), tokens: count(au.tokens), cost: count(au.cost) },
         freeModels: (Array.isArray(p.free_models) ? p.free_models : []).filter(m => m && typeof m.model === 'string' && m.model).slice(0, 12)
           .map(m => ({ model: cut(m.model, 80), until: /^\d{4}-\d{2}-\d{2}$/.test(str(m.until)) ? isoOf(m.until) : null }))
+      })
+    } else if (p.kind === 'apinex') {
+      const count = v => (num(v) === null ? null : Math.max(0, num(v)))
+      const t = p.tokens && typeof p.tokens === 'object' ? p.tokens : null
+      Object.assign(o, {
+        balance: num(p.balance), reserved: count(p.reserved), rpm: count(p.rpm), rpmPlan: cut(str(p.rpm_plan), 20), keySpent: count(p.key_spent),
+        // The daily free tokens (free/* models) or a subscription's; null if APInex didn't say.
+        tokens: t
+          ? {
+              mode: ['free', 'subscription'].includes(t.mode) ? t.mode : null, plan: cut(str(t.plan), 30), unlimited: t.unlimited === true,
+              limit: num(t.limit) > 0 ? num(t.limit) : null, used: count(t.used), left: count(t.left),
+              resetsAt: isoOf(t.resets_at), expiresAt: isoOf(t.expires_at), allowed: typeof t.allowed === 'boolean' ? t.allowed : null
+            }
+          : null
       })
     }
     return o
@@ -1061,7 +1076,7 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter), read by the "pedila" plugin that
+   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex), read by the "pedila" plugin that
    * runs inside Hermes: the keys don't leave it, only numbers arrive.
    * { state: 'ok', data } · { state: 'missing' } if the plugin isn't there (or isn't turned on).
    */

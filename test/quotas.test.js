@@ -22,6 +22,9 @@ test('quotas: which paid API each address is', () => {
   assert.equal(paidKindOf('https://api.orcarouter.ai/v1'), 'orcarouter')
   assert.equal(paidKindOf('https://api.orcarouter.ai.evil.example/v1'), null)
   assert.equal(paidKindOf('https://notorcarouter.ai/v1'), null)
+  assert.equal(paidKindOf('https://api.apinex.bond/v1'), 'apinex')
+  assert.equal(paidKindOf('https://api.apinex.bond.evil.example/v1'), null)
+  assert.equal(paidKindOf('https://notapinex.bond/v1'), null)
   assert.equal(paidKindOf(''), null)
 })
 
@@ -57,9 +60,25 @@ test("quotas: OrcaRouter's answer, the same as OpenRouter's (plugin 1.7.0)", () 
   assert.deepEqual([o.kind, o.balance, o.freeTier, o.keyUsage.week], ['orcarouter', 0, true, 0])
   assert.deepEqual(o.keyLimit, { limit: 3, remaining: 1, reset: 'weekly' })
   assert.equal(bad.ok, false)
-  assert.equal(QUOTA_PLUGIN_WANT, '1.7.0')
   assert.equal(quotaPluginOutdated('1.6.0'), true)
-  assert.equal(quotaPluginOutdated('1.7.0'), false)
+})
+
+test("quotas: APInex's answer (plugin 1.8.0)", () => {
+  const d = quotaData({ plugin: 'pedila', version: '1.8.0', providers: [
+    // Its real answer on 2026-11-30, after a $5 top-up.
+    { kind: 'apinex', name: 'APInex', ok: true, balance: 5, reserved: 0, rpm: 15, rpm_plan: 'free', key_spent: 0,
+      tokens: { mode: 'free', plan: 'FREE', unlimited: false, limit: 25000000, used: 3326, left: 24996674, resets_at: '2026-12-01T00:00:00+00:00', expires_at: null, allowed: true } },
+    { kind: 'apinex', name: 'APInex', ok: true, balance: 0, reserved: -1, rpm: 'x', key_spent: null, tokens: { mode: 'odd', limit: 0, allowed: 'yes' } },
+    { kind: 'apinex', name: 'APInex', ok: true, balance: 1, tokens: null }
+  ] })
+  const [a, odd, bare] = d.providers
+  assert.deepEqual([a.kind, a.balance, a.reserved, a.rpm, a.rpmPlan, a.keySpent], ['apinex', 5, 0, 15, 'free', 0])
+  assert.deepEqual(a.tokens, { mode: 'free', plan: 'FREE', unlimited: false, limit: 25000000, used: 3326, left: 24996674, resetsAt: '2026-12-01T00:00:00+00:00', expiresAt: null, allowed: true })
+  assert.deepEqual([odd.reserved, odd.rpm, odd.keySpent, odd.tokens.mode, odd.tokens.limit, odd.tokens.allowed], [0, null, null, null, null, null])
+  assert.equal(bare.tokens, null)
+  assert.equal(QUOTA_PLUGIN_WANT, '1.8.0')
+  assert.equal(quotaPluginOutdated('1.7.0'), true)
+  assert.equal(quotaPluginOutdated('1.8.0'), false)
 })
 
 test("quotas: Hermes's own providers, which come without an address", () => {
@@ -153,6 +172,15 @@ test("quotas: the simple view's figure (how much of the total has been used)", a
   // OrcaRouter: the same as OpenRouter.
   assert.deepEqual(full(or({ kind: 'orcarouter' })), [25, '$7.50 left', false, null])
   assert.deepEqual(full(or({ kind: 'orcarouter', creditsTotal: 0, creditsUsed: 0, balance: 0 })), [null, 'no balance', false, null])
+  // APInex: the day's free tokens (or a subscription's); without them, the balance against the highest seen.
+  const ax = (tokens, balance = 5) => full({ kind: 'apinex', balance, tokens: tokens && { mode: 'free', unlimited: false, limit: 1000, used: null, left: null, allowed: true, ...tokens } })
+  assert.deepEqual(ax({ used: 250, left: 750 }), [25, '$5.00 left', false, null])
+  assert.deepEqual(ax({ used: 400 }), [40, '$5.00 left', false, null]) // without "left", the used ones
+  assert.deepEqual(ax({ left: 0, allowed: false }, 0), [100, 'no balance', true, null])
+  assert.deepEqual(ax({ left: 0, allowed: false }, 2), [100, '$2.00 left', false, null]) // the paid models still answer
+  assert.deepEqual(ax(null), [0, '$5.00 left', false, null]) // the balance, against the highest seen
+  assert.deepEqual(ax({ unlimited: true, left: null }), [0, '$5.00 left', false, null])
+  assert.deepEqual(ax(null, null), [null, '—', false, null])
 
   // Venice: its two balances together, against the highest Pedila has seen; with neither, the day's DIEM.
   const ve = more => full({ kind: 'venice', usd: null, bundled: null, diem: null, nextEpoch: 'x', access: true, ...more })
@@ -381,8 +409,9 @@ test('quotas: does the plugin have to be updated?', () => {
   assert.equal(quotaPluginOutdated('1.4.0'), true)
   assert.equal(quotaPluginOutdated('1.5.0'), true)
   assert.equal(quotaPluginOutdated('1.6.0'), true)
-  assert.equal(quotaPluginOutdated('1.7.0'), false)
-  assert.equal(quotaPluginOutdated('1.7.1'), false)
+  assert.equal(quotaPluginOutdated('1.7.0'), true)
+  assert.equal(quotaPluginOutdated('1.8.0'), false)
+  assert.equal(quotaPluginOutdated('1.8.1'), false)
   assert.equal(quotaPluginOutdated('2.0.0'), false)
 })
 
@@ -486,14 +515,14 @@ test("quotas: a plugin updated on disk but not loaded yet isn't offered again", 
   const Q = 'GET /api/plugins/pedila/cuotas'
   const D = 'GET plugins'
   const ask = async routes => { const h = fakeHermes(routes); const r = await h.c.quotas(); return [r.outdated, r.onDisk, r.restart, h.calls.length] }
-  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.7.0') }), [true, '1.7.0', true, 2])
+  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.8.0') }), [true, '1.8.0', true, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.0.1') }), [true, '1.0.1', false, 2])
   // Not being able to know is taken as "not updated"; up to date, it isn't even asked.
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: { status: 401 } }), [true, '', false, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0') }), [true, '', false, 2])
-  assert.deepEqual(await ask({ [Q]: answer('1.7.0') }), [false, '', false, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.8.0') }), [false, '', false, 1])
   // Up to date in what reloads by itself, but with the fixed part from before.
-  assert.deepEqual(await ask({ [Q]: answer('1.7.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.8.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
 })
 
 test('quotas: what the card says about the plugin', async () => {

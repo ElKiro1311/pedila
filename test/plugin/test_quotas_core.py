@@ -998,6 +998,35 @@ class NewProviders(unittest.TestCase):
         self.assertIs(core.FETCHERS["orcarouter"], core.fetch_orcarouter)
         self.assertEqual(core.NAMES["orcarouter"], "OrcaRouter")
 
+    def test_apinex(self):
+        for url, kind in (("https://api.apinex.bond/v1", "apinex"), ("https://apinex.bond/v1", "apinex"), ("http://api.apinex.bond/v1", None),
+                          ("https://api.apinex.bond.evil.example/v1", None), ("https://notapinex.bond/v1", None)):
+            self.assertEqual(core.kind_of(url), kind, url)
+        # Its real answers (2026-11-30, after a $5 top-up): /v1/balance and /v1/subscription, whatever the path Hermes has.
+        bal = {"object": "balance", "balance_usd": 5, "reserved_usd": 0, "rpm": 15, "rpm_plan": "free",
+               "api_key": {"id": "key_of-the-test", "spent_usd": 0.25, "reserved_usd": 0}}
+        sub = {"object": "subscription", "mode": "free", "plan": None, "plan_label": "FREE", "unlimited": False, "token_limit": 25000000,
+               "tokens_used": 3326, "tokens_remaining": 24996674, "expires_at_utc": None, "resets_at_utc": "2026-12-01T00:00:00.000Z", "allowed": True}
+        routes = {"https://api.apinex.bond/v1/balance": (200, bal), "https://api.apinex.bond/v1/subscription": (200, sub)}
+        e = {"base": "https://api.apinex.bond/some/path/", "key": "sk-apx-key-of-the-test"}
+        self.assertEqual(core.fetch_apinex(self.client(routes), e), {
+            "balance": 5.0, "reserved": 0.0, "rpm": 15.0, "rpm_plan": "free", "key_spent": 0.25,
+            "tokens": {"mode": "free", "plan": "FREE", "unlimited": False, "limit": 25000000.0, "used": 3326.0, "left": 24996674.0,
+                       "resets_at": "2026-12-01T00:00:00+00:00", "expires_at": None, "allowed": True}})
+        self.assertEqual([u for u, _h in self.calls], list(routes))
+        self.assertTrue(all(h["Authorization"] == "Bearer sk-apx-key-of-the-test" for _u, h in self.calls))
+        # Without the subscription it goes on with the wallet; without the wallet, it fails without saying the key.
+        del routes["https://api.apinex.bond/v1/subscription"]
+        self.assertIsNone(core.fetch_apinex(self.client(routes), e)["tokens"])
+        routes["https://api.apinex.bond/v1/balance"] = (200, {"object": "balance"})
+        with self.assertRaises(core._Fail):
+            core.fetch_apinex(self.client(routes), e)
+        with self.assertRaises(core._Fail) as err:
+            core.fetch_apinex(self.client({}), e)
+        self.assertNotIn("sk-apx", str(err.exception))
+        self.assertIs(core.FETCHERS["apinex"], core.fetch_apinex)
+        self.assertEqual(core.NAMES["apinex"], "APInex")
+
     def test_deepseek(self):
         url = "https://api.deepseek.com/user/balance"
         e = {"base": "https://api.deepseek.com/v1", "key": "sk-deepseek-key"}

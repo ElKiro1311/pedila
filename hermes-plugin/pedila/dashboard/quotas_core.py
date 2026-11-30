@@ -12,6 +12,8 @@ account of its own, with which one is in use and which ones are resting.
 What it gives of each paid API with a key:
 - OpenRouter: credit balance (``/credits``) and the key's limit, spending and reset (``/key``).
 - OrcaRouter: the same, at the same addresses as OpenRouter's under ``/api/v1`` (its API copies OpenRouter's).
+- APInex: the USD wallet (``/v1/balance``: balance, reservations, requests per minute, what the key spent) and the
+  daily free tokens or the subscription's (``/v1/subscription``: limit, used, left, reset or expiry).
 - Venice: USD, DIEM and included-credit balances, plan, next DIEM reset and limits per model
   (``/api_keys/rate_limits``, an inference key is enough).
 - OpenCode Go: what has been used of the 5-hour, weekly and monthly windows and when they reset. Its API
@@ -50,10 +52,10 @@ from urllib.parse import urlparse
 
 log = logging.getLogger("hermes_dashboard_plugin_pedila")
 
-PLUGIN_VERSION = "1.7.0"
+PLUGIN_VERSION = "1.8.0"
 NAMES = {"openrouter": "OpenRouter", "venice": "Venice", "opencode-go": "OpenCode Go", "opencode-zen": "OpenCode Zen",
-         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter"}
-ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter"]
+         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex"}
+ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex"]
 # The longest one reading takes, with all its queries (the ones left come out as "took too long"): Pedila waits 30 s.
 BUILD_BUDGET_SECONDS = 20
 REQUEST_SECONDS = 10
@@ -143,6 +145,8 @@ def kind_of(base_url: str) -> Optional[str]:
         return "openference"
     if host == "orcarouter.ai" or host.endswith(".orcarouter.ai"):
         return "orcarouter"
+    if host == "apinex.bond" or host.endswith(".apinex.bond"):
+        return "apinex"
     return None
 
 
@@ -638,6 +642,44 @@ def fetch_openference(client, e: dict) -> dict:
     }
 
 
+# ── APInex ──────────────────────────────────────────────────────────────────────────────────────
+
+APINEX_MODES = ("free", "subscription")
+
+
+def fetch_apinex(client, e: dict) -> dict:
+    u = urlparse(e["base"])
+    base = f"{u.scheme}://{u.netloc}/v1"  # (its chats and these two go under /v1, whatever the path Hermes was given)
+    b = _get(client, f"{base}/balance", e["key"])
+    if _num(b.get("balance_usd")) is None:
+        raise _Fail("unreadable answer from the provider")
+    key = _dict(b.get("api_key"))
+    rpm_plan = b.get("rpm_plan")
+    out: dict[str, Any] = {
+        "balance": _num(b.get("balance_usd")), "reserved": _num(b.get("reserved_usd")), "rpm": _num(b.get("rpm")),
+        "rpm_plan": rpm_plan.strip()[:20] if isinstance(rpm_plan, str) else None,
+        "key_spent": _num(key.get("spent_usd")), "tokens": None,
+    }
+    # The daily free tokens (free/* models, weighted) or a subscription's: if it can't be read, the wallet is enough.
+    try:
+        s = _get(client, f"{base}/subscription", e["key"])
+    except _Fail:
+        return out
+    mode, label = s.get("mode"), s.get("plan_label")
+    allowed, unlimited = s.get("allowed"), s.get("unlimited")
+    limit = _num(s.get("token_limit"))
+    out["tokens"] = {
+        "mode": mode if mode in APINEX_MODES else None,
+        "plan": label.strip()[:30] if isinstance(label, str) else None,
+        "unlimited": unlimited is True,
+        "limit": limit if limit and limit > 0 else None,
+        "used": _num(s.get("tokens_used")), "left": _num(s.get("tokens_remaining")),
+        "resets_at": _iso(s.get("resets_at_utc")), "expires_at": _iso(s.get("expires_at_utc")),
+        "allowed": allowed if isinstance(allowed, bool) else None,
+    }
+    return out
+
+
 # ── OpenCode Go: public catalog of models (price per million tokens and monthly limit) ─────────────
 
 def norm_model(name: Any) -> str:
@@ -979,7 +1021,8 @@ def go_decimals(accounts: list[dict], rows: list[dict], catalog: Optional[dict],
 
 
 FETCHERS = {"openrouter": fetch_openrouter, "venice": fetch_venice, "opencode-go": fetch_opencode_go,
-            "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter}
+            "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter,
+            "apinex": fetch_apinex}
 
 
 # ── What Hermes spent, from its own records ─────────────────────────────────────────────────────

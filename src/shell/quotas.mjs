@@ -90,6 +90,19 @@ export function quotaTotal(p, observe = () => null, now = Date.now()) {
     if (day && day.left > 0 && sum(funds, 'left') <= sum(funds, 'max') * ODD_CENTS) { out.pct = day.pct } else if (sum(funds, 'max') > 0) { out.pct = share(sum(funds, 'spent'), sum(funds, 'max')) } else if (day && day.max > 0) { out.pct = day.pct }
     return out
   }
+  if (p.kind === 'apinex') {
+    // The daily free tokens (or a subscription's) are its total; without them, the balance against the highest seen.
+    const t = p.tokens
+    out.text = left(p.balance, usd(p.balance))
+    out.warn = Boolean(t && t.allowed === false && !(p.balance > 0))
+    if (t && t.limit && !t.unlimited && (some(t.left) || some(t.used))) {
+      out.pct = share(some(t.left) ? t.limit - t.left : t.used, t.limit)
+    } else {
+      const o = seen('balance', p.balance)
+      if (o && o.max > 0) { out.pct = o.pct }
+    }
+    return out
+  }
   if (p.kind === 'deepseek') {
     // With balances in two currencies, the one with the most left (a yuan is about a seventh of a dollar).
     const worth = (b, n) => (b.currency === 'CNY' ? n / 7 : n)
