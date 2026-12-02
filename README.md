@@ -50,6 +50,7 @@ That is what this app wants to be: the sandals that carry your messages to Herme
 - **Images:** the ones you attach show in your message and in the writing box; a click opens them big.
 - **Chats:**
   - list and search, by title and in their contents;
+  - grouped by pinned and by day (Today, Yesterday, the last 7 days, each month…). Click a group's header, or press Enter on it, to collapse or expand it; right-click it (or press Shift+F10) to collapse the other groups or collapse or expand them all. A collapsed group shows how many chats it hides and whether Hermes is working on one of them, and each list (This PC, Server) remembers its own;
   - pin, rename, archive (with its view of archived ones) and delete, with confirmation;
   - export to Markdown.
 - **Chat:**

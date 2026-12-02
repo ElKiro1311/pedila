@@ -30,6 +30,12 @@ const LAYOUT_CARDS = ['ahora', 'tareas', 'chat', 'uso', 'cuotas', 'modelos', 'co
 // How the panel is seen: everything in less space, or with every detail.
 const PANEL_VIEWS = ['simple', 'advanced']
 const LAYOUT_SHOW = ['attach', 'model', 'reason', 'readonly', 'hint', 'suggestions', 'search', 'version', 'usageButton']
+// The chat list's groups that can be collapsed (src/shell/groups.mjs gives these ids): the pinned chats,
+// today, yesterday, the last 7 days, a month ('m:2026-10'), a year ('y:2025') and the ones with no date.
+const GROUP_ID = /^(?:pinned|today|yesterday|week|older|m:\d{4}-(?:0[1-9]|1[0-2])|y:\d{4})$/
+// How many each connection keeps, the last ones added (the screen turns the months of an earlier year into
+// that year, so there are a few dozen at most).
+const COLLAPSED_MAX = 64
 
 function defaultLayout() {
   return {
@@ -109,8 +115,23 @@ function defaults() {
     // Layout: order and visibility of the tabs, the panel's cards and the buttons; swap = chat list on the
     // right and panel on the left.
     layout: defaultLayout(),
+    // The chat list: the groups (pinned, today, yesterday…) collapsed in each connection's list.
+    list: { collapsed: { local: [], server: [] } },
     secrets: { server: null }
   }
+}
+
+/** Known group ids, without repeats (the last one counts); if there are too many, the last ones added. */
+function groupIds(v) {
+  if (!Array.isArray(v)) { return [] }
+  const out = []
+  for (const x of v) {
+    if (typeof x !== 'string' || !GROUP_ID.test(x)) { continue }
+    const i = out.indexOf(x)
+    if (i >= 0) { out.splice(i, 1) }
+    out.push(x)
+  }
+  return out.slice(-COLLAPSED_MAX)
 }
 
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v)
@@ -183,6 +204,9 @@ function sanitize(raw) {
   s.window.panelWidthSimple = clampInt(w.panelWidthSimple, PANEL_WIDTH[0], PANEL_WIDTH[1], null)
   s.window.panelView = pick(w.panelView, PANEL_VIEWS, 'simple')
   s.layout = sanitizeLayout(raw.layout)
+  const list = isObj(raw.list) ? raw.list : {}
+  const collapsed = isObj(list.collapsed) ? list.collapsed : {}
+  for (const c of ['local', 'server']) { s.list.collapsed[c] = groupIds(collapsed[c]) }
   const sec = isObj(raw.secrets) ? raw.secrets : {}
   s.secrets.server = typeof sec.server === 'string' && sec.server.length < 20000 ? sec.server : null
   return s
@@ -221,6 +245,10 @@ class Settings {
     for (const key of ['look', 'server', 'notify', 'pet', 'window', 'models', 'chat', 'shortcut', 'updates', 'hermes', 'layout']) {
       if (isObj(partial[key])) { next[key] = { ...next[key], ...partial[key] } }
     }
+    // Each connection's collapsed groups go on their own: a patch with one of them leaves the other as it was.
+    if (isObj(partial.list) && isObj(partial.list.collapsed)) {
+      next.list = { ...next.list, collapsed: { ...next.list.collapsed, ...partial.list.collapsed } }
+    }
     if (partial.lastConnection !== undefined) { next.lastConnection = partial.lastConnection }
     if (partial.language !== undefined) { next.language = partial.language }
     if (Array.isArray(partial.snippets)) { next.snippets = partial.snippets }
@@ -237,4 +265,4 @@ class Settings {
   }
 }
 
-module.exports = { Settings, sanitize, defaults, defaultLayout, LAYOUT_CARDS, PANEL_VIEWS, ACCENTS, PALETTES, THEMES, LANGUAGES, PET_SIZES, DEFAULT_PET, SLUG, SIDE_WIDTH, PANEL_WIDTH }
+module.exports = { Settings, sanitize, defaults, defaultLayout, LAYOUT_CARDS, PANEL_VIEWS, ACCENTS, PALETTES, THEMES, LANGUAGES, PET_SIZES, DEFAULT_PET, SLUG, SIDE_WIDTH, PANEL_WIDTH, GROUP_ID, COLLAPSED_MAX }

@@ -16,6 +16,7 @@ let settings = {
   window: { bounds: null, maximized: false, closeToTray: true, openAtLogin: false, panelView: 'simple' },
   updates: { url: '', auto: true, autoInstall: true },
   hermes: { autoUpdate: true },
+  list: { collapsed: { local: [], server: [] } },
   serverSignedIn: false
 }
 const sessions = {

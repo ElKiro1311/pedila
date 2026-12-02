@@ -50,6 +50,7 @@ Eso quiere ser esta app: las sandalias que llevan tus mensajes hasta Hermes, est
 - **Imágenes:** las que adjuntas se ven en tu mensaje y en el recuadro de escribir; se abren en grande al pulsarlas.
 - **Chats:**
   - lista y búsqueda, por título y en el contenido;
+  - agrupados por fijados y por día (Hoy, Ayer, los últimos 7 días, cada mes…). Un clic en la cabecera de un grupo, o Intro sobre ella, lo contrae o lo expande; con clic derecho (o Mayús+F10) se contraen los demás grupos o se contraen o expanden todos. Un grupo contraído dice cuántos chats esconde y si Hermes está trabajando en alguno, y cada lista (Este PC, Servidor) recuerda lo suyo;
   - fijar, renombrar, archivar (con su vista de archivados) y borrar con confirmación;
   - exportar a Markdown.
 - **Chat:**

@@ -1,6 +1,7 @@
 // Pedila: the screen. No Node; it talks to the main process through window.hp (preload).
 import { Pet, loadSheet } from './pet.js'
 import { describeTool, groupSummary, failedText } from './tools.mjs'
+import { listGroups, chatGroup, normalizeCollapsed } from './groups.mjs'
 import { tr, setLang, getLang, locale, translateDom } from './i18n.mjs'
 import { keyState, pluginNotice, quotaTotal, usedOf, localUse, nextPeak, NEARLY } from './quotas.mjs'
 import { kfmt, setHour12, hhmm, full, clock, dayLabel, span, ago, tokensOf, modelName, tasksLine, usd, money, nextUtcReset, dayAhead, pct1, pctShort, trunc1 } from './fmt.mjs'
@@ -33,6 +34,9 @@ const S = {
   models: { local: null, server: null },
   search: '',
   found: { local: [], server: [] },
+  // The chat list's groups that are collapsed, in each connection's list ('pinned', 'today'…; saved in
+  // settings.json).
+  collapsed: { local: new Set(), server: new Set() },
   // Hermes versions of each connection (the main process sends them).
   hermesUpd: {},
   attach: [],
@@ -153,18 +157,6 @@ function toMs(v) {
   if (Number.isFinite(n)) { return n < 1e12 ? n * 1000 : n }
   const t = Date.parse(v)
   return Number.isFinite(t) ? t : 0
-}
-
-function groupOf(ms) {
-  if (!ms) { return tr('Older') }
-  const d = new Date(ms)
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  if (ms >= start) { return tr('Today') }
-  if (ms >= start - 86400000) { return tr('Yesterday') }
-  if (ms >= start - 6 * 86400000) { return tr('Last 7 days') }
-  if (d.getFullYear() === now.getFullYear()) { return d.toLocaleDateString(locale(), { month: 'long' }).replace(/^\w/, c => c.toUpperCase()) }
-  return String(d.getFullYear())
 }
 
 // ── Look ─────────────────────────────────────────────────────────────────────────────────────
@@ -346,6 +338,7 @@ async function loadSessions(conn = S.active) {
 
 function renderList() {
   const nav = $('#chat-list')
+  const focused = listFocus(nav)
   nav.replaceChildren()
   const conn = S.active
   if (S.listError[conn] === 'login') {
@@ -374,19 +367,17 @@ function renderList() {
     if (!q) { nav.append(el('button', { class: 'archived-link', text: tr('🗄 See archived chats'), onclick: () => openArchived() })) }
     return
   }
-  let group = null
-  const pinned = rows.filter(r => r.pinned)
-  if (pinned.length) { nav.append(el('div', { class: 'group-label', text: tr('📌 Pinned') })); for (const r of pinned) { nav.append(chatRow(conn, r)) } }
-  for (const r of rows.filter(x => !x.pinned)) {
-    const g = groupOf(r.ms)
-    if (g !== group) { group = g; nav.append(el('div', { class: 'group-label', text: g })) }
-    nav.append(chatRow(conn, r))
+  // Pinned first, then by day; while searching, every match is in sight.
+  tidyCollapsed(conn)
+  const openId = S.current.conn === conn ? S.current.sid : null
+  for (const g of listGroups(rows, { collapsed: S.collapsed[conn], openId, busy: r => chatBusy(conn, r.id), searching: Boolean(q) })) {
+    nav.append(groupBox(conn, g))
   }
   if (q.length >= 3 && S.found[conn].length) {
     nav.append(el('div', { class: 'group-label', text: tr('🔎 In their contents') }))
     for (const h of S.found[conn].slice(0, 30)) {
       const known = S.sessions[conn].find(x => x.id === h.id)
-      const row = el('button', { class: 'chat-row found', title: h.snippet },
+      const row = el('button', { class: 'chat-row found', title: h.snippet, 'data-focus': 'f:' + h.id },
         el('div', { class: 't' }, el('span', { text: (known && (chat(conn, h.id).title || known.title)) || 'Chat' })),
         el('div', { class: 'p', text: h.snippet }))
       row.addEventListener('click', () => openChat(conn, h.id))
@@ -394,17 +385,119 @@ function renderList() {
     }
   }
   nav.append(el('button', { class: 'archived-link', text: tr('🗄 See archived chats'), onclick: () => openArchived() }))
+  restoreListFocus(nav, focused)
+}
+
+/** Hermes is working on that chat (as far as this screen knows). */
+function chatBusy(conn, sid) {
+  const ch = S.chats.get(key(conn, sid))
+  return Boolean(ch && (ch.running || (ch.live && !ch.live.done)))
+}
+
+/**
+ * A group of the list with its header. A click on the header collapses or expands it (Enter or Space with
+ * the keyboard); right-click, the menu to collapse or expand all of them. Collapsed, the header says how many
+ * chats it hides and whether Hermes is working on one of them; the open chat stays in sight.
+ */
+function groupBox(conn, g) {
+  const box = el('section', { class: 'chat-group' + (g.collapsed ? ' collapsed' : '') })
+  if (!g.collapsible) {
+    box.append(el('div', { class: 'group-label', text: g.label }))
+  } else {
+    const hidden = g.hidden ? tr('Hidden chats: {0}', g.hidden) : ''
+    const busy = g.busy ? tr('Hermes is working on a chat in this group') : ''
+    // What a screen reader says: the name, how many it hides and whether Hermes is working on one of them.
+    const head = el('button', { class: 'group-label group-toggle', 'aria-expanded': String(!g.collapsed), 'aria-label': [g.label, hidden, busy].filter(Boolean).join(' · '), 'data-focus': 'g:' + g.id, title: g.collapsed ? tr('Expand this group · Right-click for more options') : tr('Collapse this group · Right-click for more options') },
+      el('span', { class: 'chev', 'aria-hidden': 'true' }),
+      el('span', { class: 'gl-name', text: g.label }),
+      busy ? el('span', { class: 'run', title: busy }) : null,
+      hidden ? el('span', { class: 'gl-count', text: String(g.hidden), title: hidden }) : null)
+    head.addEventListener('click', () => {
+      const now = [...S.collapsed[conn]]
+      setCollapsed(conn, now.includes(g.id) ? now.filter(id => id !== g.id) : [...now, g.id])
+    })
+    head.addEventListener('contextmenu', e => { e.preventDefault(); const p = menuPoint(e, head); openGroupMenu(conn, g.id, p.x, p.y) })
+    box.append(head)
+  }
+  if (g.rows.length) { box.append(el('div', { class: 'group-rows', role: 'group', 'aria-label': g.label }, g.rows.map(r => chatRow(conn, r)))) }
+  return box
+}
+
+// When the last Shift+F10 or Menu key was pressed: Chromium then opens the context menu in the middle of the
+// focused element, on top of it.
+let menuKeyAt = 0
+
+/** Where a context menu opens: at the pointer or, from the keyboard, under the element. */
+function menuPoint(e, node) {
+  const fromKeys = performance.now() - menuKeyAt < 1000
+  menuKeyAt = 0
+  if (!fromKeys && (e.clientX || e.clientY)) { return { x: e.clientX, y: e.clientY } }
+  const b = node.getBoundingClientRect()
+  return { x: b.left + 16, y: b.bottom }
+}
+
+/** The groups a connection's list has now (whatever is being searched). */
+function groupIdsOf(conn) {
+  return listGroups(S.sessions[conn].map(r => ({ ...r, ms: toMs(r.lastActive) })).sort((a, b) => b.ms - a.ms)).map(g => g.id)
+}
+
+function saveCollapsed(conn) {
+  call(api.settings, { list: { collapsed: { [conn]: [...S.collapsed[conn]] } } }).catch(e => {
+    try { api.logError && api.logError("couldn't save the collapsed groups: " + e.message) } catch {}
+  })
+}
+
+/** These are the collapsed groups of that connection's list: they are painted and saved in settings.json. */
+function setCollapsed(conn, ids) {
+  S.collapsed[conn] = new Set(normalizeCollapsed(ids))
+  saveCollapsed(conn)
+  if (conn === S.active) { renderList() }
+}
+
+/**
+ * When the year changes (also with Pedila open), the collapsed months of the year before become that year's
+ * group, collapsed: they are saved like that.
+ */
+function tidyCollapsed(conn) {
+  const now = [...S.collapsed[conn]]
+  const tidy = normalizeCollapsed(now)
+  if (tidy.length === now.length && tidy.every((id, i) => id === now[i])) { return }
+  S.collapsed[conn] = new Set(tidy)
+  saveCollapsed(conn)
+}
+
+function openGroupMenu(conn, id, x, y) {
+  // What there is when the option is chosen (the list may have changed while the menu was open).
+  const all = () => [...S.collapsed[conn], ...groupIdsOf(conn)]
+  showPopup([
+    [tr('▸ Collapse other groups'), () => setCollapsed(conn, all().filter(g => g !== id))],
+    [tr('▸ Collapse all'), () => setCollapsed(conn, all())],
+    [tr('▾ Expand all'), () => setCollapsed(conn, [])]
+  ], x, y)
+}
+
+// Repainting the list replaces its buttons: whatever had the keyboard focus (a group's header, a chat) gets
+// it back, so that Enter on a header or Tab still work after Hermes changes something in the list.
+function listFocus(nav) {
+  const a = document.activeElement
+  return a && a !== nav && nav.contains(a) && a.dataset.focus ? a.dataset.focus : null
+}
+
+function restoreListFocus(nav, k) {
+  if (!k) { return }
+  const t = [...nav.querySelectorAll('[data-focus]')].find(x => x.dataset.focus === k)
+  if (t) { t.focus({ preventScroll: true }) }
 }
 
 function chatRow(conn, r) {
   const ch = chat(conn, r.id)
   const running = ch.running || (ch.live && !ch.live.done)
-  const row = el('button', { class: 'chat-row' + (S.current.conn === conn && S.current.sid === r.id ? ' active' : ''), title: r.title },
+  const row = el('button', { class: 'chat-row' + (S.current.conn === conn && S.current.sid === r.id ? ' active' : ''), title: r.title, 'data-focus': 'c:' + r.id },
     el('div', { class: 't' }, running ? el('span', { class: 'run' }) : null, el('span', { text: r.title }), activeBadge(conn, r, running)),
     r.preview ? el('div', { class: 'p', text: r.preview }) : null)
   row.addEventListener('click', () => openChat(conn, r.id))
-  row.addEventListener('contextmenu', e => { e.preventDefault(); openChatMenu(conn, r.id, e.clientX, e.clientY) })
-  const more = el('button', { class: 'row-more', title: tr('More options'), 'aria-label': tr('More options'), text: '⋯' })
+  row.addEventListener('contextmenu', e => { e.preventDefault(); const p = menuPoint(e, row); openChatMenu(conn, r.id, p.x, p.y) })
+  const more = el('button', { class: 'row-more', title: tr('More options'), 'aria-label': tr('More options'), text: '⋯', 'data-focus': 'm:' + r.id })
   more.addEventListener('click', e => { e.stopPropagation(); const b = more.getBoundingClientRect(); openChatMenu(conn, r.id, b.right, b.bottom) })
   return el('div', { class: 'chat-row-wrap' }, row, more)
 }
@@ -1745,6 +1838,9 @@ function wireSettings() {
 async function start() {
   const init = await call(api.init)
   S.settings = init.settings
+  // From here on the screen is the one that changes them (and saves them).
+  const shut = (init.settings.list && init.settings.list.collapsed) || {}
+  for (const c of ['local', 'server']) { S.collapsed[c] = new Set(Array.isArray(shut[c]) ? shut[c] : []); tidyCollapsed(c) }
   S.dark = init.dark
   S.version = init.version
   setHour12(init.hour12)
@@ -1824,16 +1920,54 @@ start().catch(e => {
 })
 
 // ── Managing chats: menu, rename, pin, archive, delete, export ───────────────────────────────
-function closePopup() { $('#popup').hidden = true }
+// The menu of a chat or of a group of the list (⋯ or right-click). With the keyboard it opens with the focus
+// on its first option; the arrows, Home and End move through them, and Esc or Tab close it. When it closes
+// with the keyboard or an option, the focus goes back to whatever opened it (after a repaint of the list, to
+// the same header or chat).
+let popupOpener = null
+
+function closePopup(back = false) {
+  const m = $('#popup')
+  if (m.hidden) { return }
+  // The focus only goes back if it was still in the menu: if something took it meanwhile (the text box after
+  // Ctrl+Alt+H, a notification that opened a chat), it stays there.
+  const a = document.activeElement
+  const ours = !a || a === document.body || m.contains(a)
+  m.hidden = true
+  const o = popupOpener
+  popupOpener = null
+  if (!back || !o || !ours) { return }
+  const t = o.node.isConnected ? o.node : o.key ? [...$('#chat-list').querySelectorAll('[data-focus]')].find(x => x.dataset.focus === o.key) : null
+  if (t) { t.focus({ preventScroll: true }) }
+}
 
 function showPopup(items, x, y) {
   const m = $('#popup')
-  m.replaceChildren(...items.map(([label, fn, cls]) => el('button', { class: cls || '', text: label, onclick: () => { closePopup(); fn() } })))
+  const a = document.activeElement
+  popupOpener = a && a !== document.body && !m.contains(a) ? { node: a, key: a.dataset ? a.dataset.focus : null } : null
+  m.setAttribute('role', 'menu')
+  // The focus goes back first, so that a dialog the option opens gives it back there when it closes.
+  m.replaceChildren(...items.map(([label, fn, cls]) => el('button', { class: cls || '', role: 'menuitem', tabindex: '-1', text: label, onclick: () => { closePopup(true); fn() } })))
   m.hidden = false
   const w = m.offsetWidth
   const h = m.offsetHeight
   m.style.left = Math.max(8, Math.min(x, innerWidth - w - 8)) + 'px'
   m.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px'
+  const first = m.querySelector('button')
+  if (first) { first.focus({ preventScroll: true }) }
+}
+
+function popupKeys(e) {
+  const items = [...$('#popup').querySelectorAll('button')]
+  if (!items.length) { return }
+  const i = items.indexOf(document.activeElement)
+  const to = { ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[e.key]
+  if (to !== undefined) { e.preventDefault(); items[to].focus(); return }
+  // Esc goes on to the page too, which closes the other menus (the models', the phrases').
+  if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closePopup(true); return }
+  // A shortcut (Ctrl+N, Ctrl+,…) closes the menu first, so that it acts from where the menu was opened and a
+  // dialog it opens gives the focus back there.
+  if ((e.ctrlKey || e.altKey || e.metaKey) && !['Control', 'Alt', 'AltGraph', 'Meta', 'Shift'].includes(e.key)) { closePopup(true) }
 }
 
 function rowOf(conn, sid) {
@@ -1923,6 +2057,13 @@ async function mutateChat(conn, sid, op, value) {
     showToastLine(op === 'delete' ? tr('Chat deleted.') : tr("Chat archived. You'll find it in “See archived chats”."))
   } else if (r && op === 'pin') {
     r.pinned = Boolean(value)
+    // The chat moves to another group: if that one is collapsed it opens, so that the chat doesn't vanish
+    // (the open chat stays in sight anyway).
+    const to = r.pinned ? 'pinned' : chatGroup(toMs(r.lastActive)).id
+    if (S.collapsed[conn].has(to) && !(S.current.conn === conn && S.current.sid === sid)) {
+      S.collapsed[conn].delete(to)
+      saveCollapsed(conn)
+    }
   }
   renderList()
   reloadSessionsSoon(conn)
@@ -3566,7 +3707,11 @@ function renderSnippetSettings() {
 
 function wireExtras() {
   document.addEventListener('click', e => { const m = $('#popup'); if (!m.hidden && !m.contains(e.target)) { closePopup() } })
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePopup(); closeSnippets() } })
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePopup(true); closeSnippets() } })
+  $('#popup').addEventListener('keydown', popupKeys)
+  // Like the system's menus, it closes when the window loses the focus (and gets it back where it was).
+  addEventListener('blur', e => { if (e.target === window) { closePopup(true) } })
+  document.addEventListener('keydown', e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { menuKeyAt = performance.now() } }, true)
   $('#chat-actions').addEventListener('click', e => { const ch = currentChat(); if (ch) { const b = e.currentTarget.getBoundingClientRect(); e.stopPropagation(); openChatMenu(ch.conn, ch.sid, b.left - 150, b.bottom + 4) } })
   $('#ctx-new').addEventListener('click', () => {
     const ch = currentChat()
