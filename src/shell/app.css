@@ -118,9 +118,16 @@ input, textarea { font: inherit; color: inherit; }
 .chat-row .t { display: flex; align-items: center; gap: 6px; font-size: .92rem; overflow: hidden; }
 .chat-row .t span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-row .p { font-size: .8rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-.chat-row .run, .group-toggle .run { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1s infinite; }
+.chat-row .run, .group-toggle .run, .now-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1s infinite; }
+/* Hermes waits for an answer of yours there (a question, a permission); or it hasn't started on it yet. */
+.chat-row .run.need { background: var(--warn); }
+.chat-row .run.start { background: var(--muted); }
+/* "Active now", on top: its name in the accent (mixed with the text, so that a light accent still reads on a light
+   theme) and a dot that beats in front of it. */
+.chat-group.active-now > .group-label { color: color-mix(in srgb, var(--accent) 70%, var(--text)); }
+.chat-group.active-now > div.group-label { display: flex; align-items: center; gap: 7px; }
 /* Windows high contrast replaces backgrounds: the "working" dot keeps a system color. */
-@media (forced-colors: active) { .chat-row .run, .group-toggle .run { forced-color-adjust: none; background: Highlight; } }
+@media (forced-colors: active) { .chat-row .run, .group-toggle .run, .now-dot { forced-color-adjust: none; background: Highlight; } }
 .list-empty { color: var(--muted); padding: 18px 10px; font-size: .88rem; line-height: 1.5; }
 .side-bottom { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-top: 1px solid var(--line); }
 #pet-stage + .side-bottom { border-top: 0; }
@@ -613,6 +620,9 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
 /* Badge of the active chats (open or working now). */
 .live-badge { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: .68rem; font-weight: 600; line-height: 1; padding: 3px 7px; border-radius: 999px; background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); }
 .live-badge.busy { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* "needs you": filled, so that it doesn't look like "working" with a gold or amber accent. */
+.live-badge.need { background: var(--warn); color: #261800; border-color: var(--warn); }
+.live-badge.start { background: transparent; color: var(--muted); border-color: color-mix(in srgb, var(--muted) 45%, transparent); }
 .live-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1s infinite; }
 .chat-row-wrap .chat-row .t .live-badge { margin-right: 14px; }
 

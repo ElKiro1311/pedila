@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('hp', {
   mutate: (conn, sid, op, value) => call('hp:mutate', conn, sid, op, value),
   attachImage: (conn, sid, b64, name) => call('hp:attach-image', conn, sid, b64, name),
   usage: conn => call('hp:usage', conn),
+  active: conn => call('hp:active', conn),
   subagents: (conn, sid) => call('hp:subagents', conn, sid),
   chatOptions: (conn, sid, opts) => call('hp:chat-options', conn, sid, opts || null),
   logError: text => call('hp:log-error', String(text || '')),

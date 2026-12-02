@@ -37,6 +37,10 @@ const S = {
   // The chat list's groups that are collapsed, in each connection's list ('pinned', 'today'…; saved in
   // settings.json).
   collapsed: { local: new Set(), server: new Set() },
+  // The chats Hermes says it is at work in (session.active_list), whoever started them: { at, list } or null
+  // (not known). And since when this window has seen each chat at work (the order of "Active now").
+  remote: { local: null, server: null },
+  activeSince: { local: new Map(), server: new Map() },
   // Hermes versions of each connection (the main process sends them).
   hermesUpd: {},
   attach: [],
@@ -308,6 +312,7 @@ async function switchConn(c) {
   renderBanner()
   newChatView()
   call(api.settings, { lastConnection: c }).catch(() => {})
+  refreshActive(c)
   await loadSessions(c)
 }
 
@@ -367,11 +372,13 @@ function renderList() {
     if (!q) { nav.append(el('button', { class: 'archived-link', text: tr('🗄 See archived chats'), onclick: () => openArchived() })) }
     return
   }
-  // Pinned first, then by day; while searching, every match is in sight.
+  // What Hermes is at work in first, then the pinned chats, then by day; while searching, every match is in
+  // sight.
   tidyCollapsed(conn)
   const openId = S.current.conn === conn ? S.current.sid : null
-  for (const g of listGroups(rows, { collapsed: S.collapsed[conn], openId, busy: r => chatBusy(conn, r.id), searching: Boolean(q) })) {
-    nav.append(groupBox(conn, g))
+  const now = activeNow(conn)
+  for (const g of listGroups(rows, { active: r => now.since(r.id), collapsed: S.collapsed[conn], openId, searching: Boolean(q) })) {
+    nav.append(groupBox(conn, g, now.states))
   }
   if (q.length >= 3 && S.found[conn].length) {
     nav.append(el('div', { class: 'group-label', text: tr('🔎 In their contents') }))
@@ -388,29 +395,111 @@ function renderList() {
   restoreListFocus(nav, focused)
 }
 
-/** Hermes is working on that chat (as far as this screen knows). */
-function chatBusy(conn, sid) {
+/**
+ * What Hermes is doing in that chat right now, as far as this window knows: 'need' (it's waiting for you: a
+ * question or a permission), 'busy' (working), 'start' (it accepted a message but hasn't started on it yet:
+ * loading the model, say) or '' (nothing). What this window follows wins; for the rest, Hermes's own list
+ * (`remote`, from remoteBusy), so that a chat started elsewhere (Hermes Desktop, a script, a scheduled task)
+ * shows up without clicking it.
+ */
+function activeState(conn, sid, remote = remoteBusy(conn)) {
   const ch = S.chats.get(key(conn, sid))
-  return Boolean(ch && (ch.running || (ch.live && !ch.live.done)))
+  // A question only waits while its turn goes on: if the turn ended without Hermes withdrawing it (an older
+  // Hermes, a turn stopped), the chat isn't kept on top.
+  if (busy(ch)) { return ch.prompts.size ? 'need' : 'busy' }
+  const a = remote.find(x => x.id === sid)
+  return !a ? '' : a.status === 'waiting' ? 'need' : a.status === 'starting' ? 'start' : 'busy'
+}
+
+/**
+ * The chats of a connection's list Hermes is at work in now: `states` (id → 'busy' | 'need' | 'start') and `since(id)`,
+ * since when this window has seen each one at work (0 = it isn't), for the order of "Active now": a chat
+ * keeps its place there while it works.
+ */
+function activeNow(conn) {
+  const remote = remoteBusy(conn)
+  const states = new Map()
+  for (const r of S.sessions[conn]) {
+    const st = activeState(conn, r.id, remote)
+    if (st) { states.set(r.id, st) }
+  }
+  const seen = S.activeSince[conn]
+  for (const id of [...seen.keys()]) { if (!states.has(id)) { seen.delete(id) } }
+  const t = Date.now()
+  for (const id of states.keys()) { if (!seen.has(id)) { seen.set(id, t) } }
+  return { states, since: id => seen.get(id) || 0 }
+}
+
+// Asking Hermes which chats it's at work in (session.active_list, a small snapshot), as Hermes Desktop's
+// sidebar does: on every sessions.changed (Hermes sends it at most every 2 s while it writes something), when
+// coming back to the window, and as a backstop every 30 s (every 5 s while Hermes works in a chat this window
+// doesn't follow, so that it leaves "Active now" soon after it ends). One question at a time per connection.
+const ACT = { at: { local: 0, server: 0 }, asking: { local: false, server: false }, again: { local: false, server: false } }
+
+async function refreshActive(conn) {
+  if (!S.conns[conn] || S.conns[conn].state !== 'ready') { return }
+  if (ACT.asking[conn]) { ACT.again[conn] = true; return }
+  ACT.asking[conn] = true
+  const at = Date.now()
+  ACT.at[conn] = at
+  try {
+    if (setRemote(conn, await call(api.active, conn), at)) { activeChanged(conn) }
+  } catch {
+    // A Hermes without session.active_list, or the connection dropped: what was known stops counting after
+    // 3 minutes (remoteBusy); then it's taken out of the list.
+    const cur = S.remote[conn]
+    if (cur && Date.now() - cur.at > 180000) {
+      S.remote[conn] = null
+      if (cur.list.length) { activeChanged(conn) }
+    }
+  } finally {
+    ACT.asking[conn] = false
+    if (ACT.again[conn]) { ACT.again[conn] = false; refreshActive(conn) }
+  }
+}
+
+/**
+ * What Hermes said at `at` (ms) about the chats it's at work in. An older answer arriving late (the panel's
+ * summary also brings one) doesn't undo a newer one. true if it changes what's shown.
+ */
+function setRemote(conn, list, at) {
+  if (!Array.isArray(list) || !Number.isFinite(at)) { return false }
+  const cur = S.remote[conn]
+  if (cur && cur.at > at) { return false }
+  const clean = list.filter(a => a && typeof a.id === 'string' && a.id)
+  const sig = l => l.map(a => `${a.id}:${a.status}`).sort().join('|')
+  S.remote[conn] = { at, list: clean }
+  return !cur || sig(cur.list) !== sig(clean)
+}
+
+function activeChanged(conn) {
+  if (conn === S.active) { renderList() }
+  schedulePanel()
 }
 
 /**
  * A group of the list with its header. A click on the header collapses or expands it (Enter or Space with
  * the keyboard); right-click, the menu to collapse or expand all of them. Collapsed, the header says how many
- * chats it hides and whether Hermes is working on one of them; the open chat stays in sight.
+ * chats it hides and whether Hermes is working on one of them; the open chat stays in sight. "Active now"
+ * carries a dot that beats in front of its name, and each of its chats says whether Hermes is working or
+ * waiting for you.
  */
-function groupBox(conn, g) {
-  const box = el('section', { class: 'chat-group' + (g.collapsed ? ' collapsed' : '') })
+function groupBox(conn, g, states = new Map()) {
+  const atWork = g.id === 'active'
+  const box = el('section', { class: 'chat-group' + (g.collapsed ? ' collapsed' : '') + (atWork ? ' active-now' : '') })
+  const dot = () => (atWork ? el('span', { class: 'now-dot', 'aria-hidden': 'true' }) : null)
   if (!g.collapsible) {
-    box.append(el('div', { class: 'group-label', text: g.label }))
+    box.append(el('div', { class: 'group-label' }, dot(), el('span', { text: g.label })))
   } else {
     const hidden = g.hidden ? tr('Hidden chats: {0}', g.hidden) : ''
     const busy = g.busy ? tr('Hermes is working on a chat in this group') : ''
     // What a screen reader says: the name, how many it hides and whether Hermes is working on one of them.
     const head = el('button', { class: 'group-label group-toggle', 'aria-expanded': String(!g.collapsed), 'aria-label': [g.label, hidden, busy].filter(Boolean).join(' · '), 'data-focus': 'g:' + g.id, title: g.collapsed ? tr('Expand this group · Right-click for more options') : tr('Collapse this group · Right-click for more options') },
       el('span', { class: 'chev', 'aria-hidden': 'true' }),
+      dot(),
       el('span', { class: 'gl-name', text: g.label }),
-      busy ? el('span', { class: 'run', title: busy }) : null,
+      // In "Active now" its own dot already says it.
+      busy && !atWork ? el('span', { class: 'run', title: busy }) : null,
       hidden ? el('span', { class: 'gl-count', text: String(g.hidden), title: hidden }) : null)
     head.addEventListener('click', () => {
       const now = [...S.collapsed[conn]]
@@ -419,7 +508,7 @@ function groupBox(conn, g) {
     head.addEventListener('contextmenu', e => { e.preventDefault(); const p = menuPoint(e, head); openGroupMenu(conn, g.id, p.x, p.y) })
     box.append(head)
   }
-  if (g.rows.length) { box.append(el('div', { class: 'group-rows', role: 'group', 'aria-label': g.label }, g.rows.map(r => chatRow(conn, r)))) }
+  if (g.rows.length) { box.append(el('div', { class: 'group-rows', role: 'group', 'aria-label': g.label }, g.rows.map(r => chatRow(conn, r, states.get(r.id) || '')))) }
   return box
 }
 
@@ -438,7 +527,8 @@ function menuPoint(e, node) {
 
 /** The groups a connection's list has now (whatever is being searched). */
 function groupIdsOf(conn) {
-  return listGroups(S.sessions[conn].map(r => ({ ...r, ms: toMs(r.lastActive) })).sort((a, b) => b.ms - a.ms)).map(g => g.id)
+  const now = activeNow(conn)
+  return listGroups(S.sessions[conn].map(r => ({ ...r, ms: toMs(r.lastActive) })).sort((a, b) => b.ms - a.ms), { active: r => now.since(r.id) }).map(g => g.id)
 }
 
 function saveCollapsed(conn) {
@@ -489,11 +579,10 @@ function restoreListFocus(nav, k) {
   if (t) { t.focus({ preventScroll: true }) }
 }
 
-function chatRow(conn, r) {
-  const ch = chat(conn, r.id)
-  const running = ch.running || (ch.live && !ch.live.done)
+/** A chat of the list. `state`: what Hermes is doing in it now ('busy', 'need', 'start' or ''; see activeState). */
+function chatRow(conn, r, state = '') {
   const row = el('button', { class: 'chat-row' + (S.current.conn === conn && S.current.sid === r.id ? ' active' : ''), title: r.title, 'data-focus': 'c:' + r.id },
-    el('div', { class: 't' }, running ? el('span', { class: 'run' }) : null, el('span', { text: r.title }), activeBadge(conn, r, running)),
+    el('div', { class: 't' }, state ? el('span', { class: 'run' + (state === 'busy' ? '' : ' ' + state) }) : null, el('span', { text: r.title }), activeBadge(state)),
     r.preview ? el('div', { class: 'p', text: r.preview }) : null)
   row.addEventListener('click', () => openChat(conn, r.id))
   row.addEventListener('contextmenu', e => { e.preventDefault(); const p = menuPoint(e, row); openChatMenu(conn, r.id, p.x, p.y) })
@@ -1212,9 +1301,15 @@ function onEvent(evt) {
       S.conns[evt.conn] = { state: evt.state, detail: evt.detail || '' }
       renderConnSwitch()
       if (evt.conn === S.active) { renderBanner() }
-      if (evt.state === 'ready' && prev !== 'ready') { loadSessions(evt.conn); ensureModelDefault(evt.conn) }
+      if (evt.state === 'ready' && prev !== 'ready') { loadSessions(evt.conn); ensureModelDefault(evt.conn); refreshActive(evt.conn) }
       // A connection that comes back may be another Hermes (a restart, another session): new quotas.
-      if (evt.state !== 'ready' && prev === 'ready') { forgetQuotas(evt.conn) }
+      if (evt.state !== 'ready' && prev === 'ready') {
+        forgetQuotas(evt.conn)
+        // What it was at work in is no longer known: out of "Active now" until it's asked again.
+        const had = S.remote[evt.conn]
+        S.remote[evt.conn] = null
+        if (had && had.list.length) { activeChanged(evt.conn) }
+      }
       if ((evt.state === 'login' || evt.state === 'setup') && evt.conn === S.active) { S.listError.server = evt.state; renderList() }
       updatePet()
       return
@@ -1248,6 +1343,8 @@ function onEvent(evt) {
       return
     }
     case 'sessions-changed':
+      // Something changed in Hermes's chats: which ones it's at work in, asked again (like Hermes Desktop).
+      refreshActive(evt.conn)
       if (evt.conn === S.active) {
         reloadSessionsSoon(evt.conn)
         // With work running outside this window, look soon whether it has finished (every 10 s at most).
@@ -1483,7 +1580,8 @@ function onEvent(evt) {
     if (['info', 'usage', 'title'].includes(evt.kind)) { setTopbar() }
     updateComposer()
   }
-  if (['turn-start', 'complete', 'running', 'title'].includes(evt.kind)) { renderList() }
+  // (a question or a permission changes its badge in the list: "needs you")
+  if (['turn-start', 'complete', 'running', 'title', 'prompt', 'prompt-done'].includes(evt.kind)) { renderList() }
   updatePet()
   // The panel: when an answer ends, usage is worked out again (Hermes takes a while to store the tokens).
   if (evt.kind === 'complete') { setTimeout(() => loadPanelUsage(evt.conn, true), 1500) }
@@ -1907,6 +2005,8 @@ async function start() {
   welcomePet.setBase('idle')
   welcomePet.flash('waving', 3)
   setInterval(() => { if (!$('#welcome').hidden) { welcomePet.flash('waving', 1) } }, 15000)
+  // What Hermes is at work in, already (a connection that was ready before the screen sends no event).
+  for (const c of ['local', 'server']) { refreshActive(c) }
   await loadSessions(S.active)
   for (const other of visibleConns()) { if (other !== S.active) { loadSessions(other) } }
   afterReload()
@@ -2259,6 +2359,9 @@ async function loadPanelUsage(conn, force = false) {
   if (!S.conns[conn] || S.conns[conn].state !== 'ready') { return }
   P.loading[conn] = true
   try { P.usage[conn] = await call(api.usage, conn); P.at[conn] = Date.now() } catch { P.at[conn] = Date.now() } finally { P.loading[conn] = false }
+  // It also brings the chats Hermes is at work in (if it's newer than the last answer about them).
+  const u = P.usage[conn]
+  if (u && setRemote(conn, u.active, u.activeAt) && conn === S.active) { renderList() }
   schedulePanel()
 }
 
@@ -2401,17 +2504,19 @@ function opener(open, focus) {
 }
 
 /**
- * Chats Hermes is working in without this window following them (started in Hermes Desktop, or before Pedila
- * opened), according to the last `session.active_list` query. What this window follows wins, and what it saw
- * finish after that query no longer counts.
+ * Chats Hermes is working in without this window following them (started in Hermes Desktop, by a script, or
+ * before Pedila opened), according to the last `session.active_list` query (refreshActive, or the panel's
+ * summary). What this window follows wins, and what it saw finish after that query no longer counts.
  */
 function remoteBusy(conn) {
-  const u = P.usage[conn]
+  const u = S.remote[conn]
   // Not connected, or with a query more than 3 minutes old, it isn't known: nothing is counted.
-  if (!u || !Array.isArray(u.active) || !S.conns[conn] || S.conns[conn].state !== 'ready' || Date.now() - (u.activeAt || 0) > 180000) { return [] }
-  return u.active.filter(a => {
+  if (!u || !S.conns[conn] || S.conns[conn].state !== 'ready' || Date.now() - u.at > 180000) { return [] }
+  return u.list.filter(a => {
     const ch = S.chats.get(key(conn, a.id))
-    return !(ch && (busy(ch) || (ch.doneAt || 0) >= (u.activeAt || 0)))
+    // (3 s of margin: Hermes may still say "working" a moment after this window saw the end; if a new turn
+    // starts at once, this window, which follows that chat, sees it start.)
+    return !(ch && (busy(ch) || (ch.doneAt || 0) >= u.at - 3000))
   })
 }
 
@@ -3769,6 +3874,17 @@ function wireExtras() {
   wireResizers()
   // When an answer ends usage is worked out again; also, every 2 minutes.
   setInterval(() => { if (panelOn()) { loadPanelUsage(S.active, true) } }, 120000)
+  // Which chats Hermes is at work in ("Active now"): besides each sessions.changed, every 30 s, or every 5 s
+  // while it works in one this window doesn't follow (to see it end soon); and at once when coming back to
+  // the window (a hidden window's timers go slower).
+  setInterval(() => {
+    for (const conn of ['local', 'server']) {
+      if (Date.now() - ACT.at[conn] >= (remoteBusy(conn).length ? 5000 : 30000)) { refreshActive(conn) }
+    }
+  }, 5000)
+  const back = () => { if (!document.hidden) { refreshActive(S.active) } }
+  window.addEventListener('focus', back)
+  document.addEventListener('visibilitychange', back)
   // The panel's clocks show seconds: they're updated every second (only their text).
   setInterval(tickPanel, 1000)
   setInterval(() => { if (panelOn()) { reconcileSubagents() } }, 10000)
@@ -3966,9 +4082,14 @@ for (const [box, key] of [['#lay-conns', 'conns'], ['#lay-cards', 'cards']]) {
 }
 
 // ── Active chats: a badge in the list ────────────────────────────────────────────────────────
-/** "working" if Hermes is answering in that chat right now. */
-function activeBadge(conn, r, running) {
-  if (!running) { return null }
+/**
+ * "working" if Hermes is at it in that chat right now; "needs you" if it's waiting for an answer of yours;
+ * "starting" if it accepted a message there and hasn't started on it yet.
+ */
+function activeBadge(state) {
+  if (state === 'need') { return el('span', { class: 'live-badge need', title: tr('Hermes is waiting for you in this chat (a question or a permission). Open it to answer.') }, el('i'), tr('needs you')) }
+  if (state === 'start') { return el('span', { class: 'live-badge start', title: tr('Hermes accepted a message in this chat and is getting ready to answer it (loading the model, or waiting its turn).') }, el('i'), tr('starting')) }
+  if (state !== 'busy') { return null }
   return el('span', { class: 'live-badge busy', title: tr('Hermes is working in this chat') }, el('i'), tr('working'))
 }
 

@@ -687,6 +687,13 @@ function main() {
       log.info(`[${c.id}] quotas plugin: ${r.ok ? 'updated' : 'scan ' + r.scan}`)
       return r
     })
+    // The chats Hermes is at work in. In the classic protocol "starting" is Hermes building a chat's agent,
+    // which also happens when a chat is merely opened: only the new protocol's (a message accepted whose turn
+    // hasn't started yet: the model loading, say) counts.
+    const liveChats = async c => {
+      const list = await c.activeList()
+      return c.canonical ? list : list.filter(x => x.status !== 'starting')
+    }
     handle('hp:usage', async id => {
       const c = connOf(id)
       // Which chats are working (if this Hermes can say; if not, null and the panel stays the same).
@@ -694,12 +701,20 @@ function main() {
       // Only with the socket ready: otherwise "Your usage" would wait for it to reconnect.
       const [rows, active, models] = await Promise.all([
         c.allSessions(2000, 'include'),
-        c.state === 'ready' && c.socket ? c.activeList().catch(() => null) : null,
+        c.state === 'ready' && c.socket ? liveChats(c).catch(() => null) : null,
         // Tokens per model: with Hermes's own statistics if it has them; if not, with the list.
         c.modelUsage().catch(e => { if (!e.needLogin && !e.setup) { log.warn(`[${c.id}] statistics by model:`, e.message) } return null })
       ])
       const u = extras.usageStats(rows)
       return { ...u, models: models || u.models, modelsFrom: models ? 'hermes' : 'chats', active, activeAt }
+    })
+    // The chats Hermes is at work in now, whoever started them (the list's "Active now"): a small snapshot
+    // the screen asks for on every sessions.changed, like Hermes Desktop's sidebar. null = not connected (it
+    // doesn't wait for the connection to come back).
+    handle('hp:active', async id => {
+      const c = connOf(id)
+      if (c.state !== 'ready' || !c.socket) { return null }
+      return liveChats(c)
     })
     handle('hp:export', async (name, markdown) => {
       if (typeof markdown !== 'string' || markdown.length > 20 * 1024 * 1024) { throw new Error(tr('nothing to export')) }

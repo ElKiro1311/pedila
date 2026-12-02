@@ -147,10 +147,55 @@ test('groups: pinned first, then by day; a collapsed one only keeps the open cha
   assert.deepEqual(listGroups([], { now, collapsed }), [])
 })
 
+test('groups: what Hermes is at work in goes first, in "Active now", pinned or not', async () => {
+  const { listGroups, normalizeCollapsed, i18n } = await load()
+  const now = at(2026, 12, 1, 15)
+  const rows = [
+    { id: 't1', ms: at(2026, 12, 1, 14) },
+    { id: 'p1', pinned: true, ms: at(2026, 12, 1, 13) },
+    { id: 't2', ms: at(2026, 12, 1, 9) },
+    { id: 'y1', ms: at(2026, 11, 30, 20) },
+    { id: 'o1', ms: at(2026, 10, 4) }
+  ]
+  const shape = gs => gs.map(g => `${g.id}:${g.rows.map(r => r.id).join(',')}${g.collapsed ? ` [${g.hidden}/${g.total}${g.busy ? ' busy' : ''}]` : ''}`)
+  // Nothing at work: the list as before.
+  assert.deepEqual(shape(listGroups(rows, { now })), ['pinned:p1', 'today:t1,t2', 'yesterday:y1', 'm:2026-10:o1'])
+  assert.deepEqual(shape(listGroups(rows, { now, active: () => 0 })), shape(listGroups(rows, { now })))
+  // At work: on top, the last one to start first, whatever its day; a pinned one leaves "Pinned" while it works.
+  const since = { t2: 100, p1: 300, o1: 200 }
+  const active = r => since[r.id] || 0
+  assert.deepEqual(shape(listGroups(rows, { now, active })), ['active:p1,o1,t2', 'today:t1', 'yesterday:y1'])
+  // The ones that started together: in the list's order (the newest first). A plain true counts too.
+  assert.deepEqual(shape(listGroups(rows, { now, active: r => (['y1', 't1'].includes(r.id) ? 5 : 0) })), ['active:t1,y1', 'pinned:p1', 'today:t2', 'm:2026-10:o1'])
+  assert.deepEqual(shape(listGroups(rows, { now, active: r => r.id === 'o1' || r.id === 't2' })), ['active:t2,o1', 'pinned:p1', 'today:t1', 'yesterday:y1'])
+  // Its place doesn't depend on its last use (Hermes keeps touching it while it works).
+  const touched = rows.map(r => (r.id === 't2' ? { ...r, ms: now } : r)).sort((a, b) => b.ms - a.ms)
+  assert.deepEqual(shape(listGroups(touched, { now, active })), ['active:p1,o1,t2', 'today:t1', 'yesterday:y1'])
+  // Collapsed: only the open chat stays in sight, and the header says Hermes works in what it hides.
+  const shut = new Set(['active', 'today'])
+  assert.deepEqual(shape(listGroups(rows, { now, active, collapsed: shut, openId: 'o1' })), ['active:o1 [2/3 busy]', 'today: [1/1]', 'yesterday:y1'])
+  // Searching: the matches at work are on top too, and nothing can be collapsed.
+  const found = listGroups(rows.filter(r => r.id !== 't2'), { now, active, collapsed: shut, searching: true })
+  assert.deepEqual(shape(found), ['active:p1,o1', 'today:t1', 'yesterday:y1'])
+  assert.ok(found.every(g => !g.collapsible && !g.collapsed))
+  // Its name in both languages.
+  assert.equal(listGroups(rows, { now, active })[0].label, 'Active now')
+  try {
+    i18n.setLang('es')
+    assert.equal(listGroups(rows, { now, active })[0].label, 'Activos ahora')
+  } finally {
+    i18n.setLang('en')
+  }
+  // A collapsed "Active now" is saved like any other group, and stays when the year changes.
+  assert.deepEqual(sanitize({ list: { collapsed: { local: ['active', 'today', 'activ', 'Active'] } } }).list.collapsed.local, ['active', 'today'])
+  assert.deepEqual(normalizeCollapsed(['active', 'm:2026-11'], at(2027, 1, 1, 9)), ['active', 'y:2026'])
+})
+
 test('groups: every id the list gives can be saved, and nothing else', async () => {
   const { chatGroup, listGroups } = await load()
   const now = at(2026, 12, 1, 15)
-  const ids = new Set(['pinned', ...listGroups([{ id: 'p', pinned: true, ms: now }], { now }).map(g => g.id)])
+  const ids = new Set(['pinned', ...listGroups([{ id: 'p', pinned: true, ms: now }, { id: 'a', ms: now }], { now, active: r => (r.id === 'a' ? 1 : 0) }).map(g => g.id)])
+  assert.ok(ids.has('active'))
   for (let d = 0; d < 800; d++) { ids.add(chatGroup(now - d * 86400000, now).id) }
   ids.add(chatGroup(0, now).id)
   for (const id of ids) { assert.match(id, GROUP_ID, id) }

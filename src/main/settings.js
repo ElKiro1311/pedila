@@ -30,9 +30,10 @@ const LAYOUT_CARDS = ['ahora', 'tareas', 'chat', 'uso', 'cuotas', 'modelos', 'co
 // How the panel is seen: everything in less space, or with every detail.
 const PANEL_VIEWS = ['simple', 'advanced']
 const LAYOUT_SHOW = ['attach', 'model', 'reason', 'readonly', 'hint', 'suggestions', 'search', 'version', 'usageButton']
-// The chat list's groups that can be collapsed (src/shell/groups.mjs gives these ids): the pinned chats,
-// today, yesterday, the last 7 days, a month ('m:2026-10'), a year ('y:2025') and the ones with no date.
-const GROUP_ID = /^(?:pinned|today|yesterday|week|older|m:\d{4}-(?:0[1-9]|1[0-2])|y:\d{4})$/
+// The chat list's groups that can be collapsed (src/shell/groups.mjs gives these ids): the chats Hermes is at
+// work in right now, the pinned chats, today, yesterday, the last 7 days, a month ('m:2026-10'), a year
+// ('y:2025') and the ones with no date.
+const GROUP_ID = /^(?:active|pinned|today|yesterday|week|older|m:\d{4}-(?:0[1-9]|1[0-2])|y:\d{4})$/
 // How many each connection keeps, the last ones added (the screen turns the months of an earlier year into
 // that year, so there are a few dozen at most).
 const COLLAPSED_MAX = 64
