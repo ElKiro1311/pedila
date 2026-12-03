@@ -10,7 +10,7 @@
 const { EventEmitter } = require('node:events')
 const crypto = require('node:crypto')
 const { RpcSocket } = require('./rpc')
-const { modelUsageFrom, newer } = require('./extras')
+const { modelUsageFrom, newer, markStuck } = require('./extras')
 const { tr } = require('./i18n')
 
 const BACKOFF = [1000, 2000, 5000, 10000, 20000, 30000]
@@ -963,17 +963,19 @@ class Connection extends EventEmitter {
    * The chats Hermes is working in right now, whoever started them (Pedila, Hermes Desktop…), without
    * attaching to them: `session.active_list`, the same thing Hermes Desktop's sidebar reads. In the classic
    * protocol `id` is the socket's and the stored one goes in `session_key`; in the new one both are the
-   * stored one.
+   * stored one. A chat that has stayed "starting" for minutes comes as "stuck" (markStuck): a message a
+   * restarted Hermes left queued, which it never starts.
    */
   async activeList() {
     const r = await this.rpc('session.active_list', {}, 5000)
-    return (Array.isArray(r && r.sessions) ? r.sessions : []).map(x => ({
+    if (!this.startingSince) { this.startingSince = new Map() }
+    return markStuck((Array.isArray(r && r.sessions) ? r.sessions : []).map(x => ({
       // First the chat this window already has attached to that id (after a compaction or with a chat of
       // several stretches, Hermes's id may not be the one of the list's row).
       id: this.liveToStored.get(str(x && x.id)) || str(x && x.session_key) || str(x && x.id),
       status: str(x && x.status),
       title: str(x && x.title)
-    })).filter(x => x.id && ['working', 'waiting', 'starting'].includes(x.status))
+    })).filter(x => x.id && ['working', 'waiting', 'starting'].includes(x.status)), this.startingSince)
   }
 
   /** Attaches to the chats Hermes is working in now (whoever started them). */

@@ -398,7 +398,8 @@ function renderList() {
 /**
  * What Hermes is doing in that chat right now, as far as this window knows: 'need' (it's waiting for you: a
  * question or a permission), 'busy' (working), 'start' (it accepted a message but hasn't started on it yet:
- * loading the model, say) or '' (nothing). What this window follows wins; for the rest, Hermes's own list
+ * loading the model, say), 'stuck' (it has said "starting" for minutes: a message it will never start) or ''
+ * (nothing). What this window follows wins; for the rest, Hermes's own list
  * (`remote`, from remoteBusy), so that a chat started elsewhere (Hermes Desktop, a script, a scheduled task)
  * shows up without clicking it.
  */
@@ -408,7 +409,8 @@ function activeState(conn, sid, remote = remoteBusy(conn)) {
   // Hermes, a turn stopped), the chat isn't kept on top.
   if (busy(ch)) { return ch.prompts.size ? 'need' : 'busy' }
   const a = remote.find(x => x.id === sid)
-  return !a ? '' : a.status === 'waiting' ? 'need' : a.status === 'starting' ? 'start' : 'busy'
+  if (!a) { return remoteStuck(conn).some(x => x.id === sid) ? 'stuck' : '' }
+  return a.status === 'waiting' ? 'need' : a.status === 'starting' ? 'start' : 'busy'
 }
 
 /**
@@ -423,10 +425,12 @@ function activeNow(conn) {
     const st = activeState(conn, r.id, remote)
     if (st) { states.set(r.id, st) }
   }
+  // A stuck chat keeps its badge, but in its own group: Hermes isn't at work in it.
+  const atWork = id => states.has(id) && states.get(id) !== 'stuck'
   const seen = S.activeSince[conn]
-  for (const id of [...seen.keys()]) { if (!states.has(id)) { seen.delete(id) } }
+  for (const id of [...seen.keys()]) { if (!atWork(id)) { seen.delete(id) } }
   const t = Date.now()
-  for (const id of states.keys()) { if (!seen.has(id)) { seen.set(id, t) } }
+  for (const id of states.keys()) { if (atWork(id) && !seen.has(id)) { seen.set(id, t) } }
   return { states, since: id => seen.get(id) || 0 }
 }
 
@@ -579,10 +583,10 @@ function restoreListFocus(nav, k) {
   if (t) { t.focus({ preventScroll: true }) }
 }
 
-/** A chat of the list. `state`: what Hermes is doing in it now ('busy', 'need', 'start' or ''; see activeState). */
+/** A chat of the list. `state`: what Hermes is doing in it now ('busy', 'need', 'start', 'stuck' or ''; see activeState). */
 function chatRow(conn, r, state = '') {
   const row = el('button', { class: 'chat-row' + (S.current.conn === conn && S.current.sid === r.id ? ' active' : ''), title: r.title, 'data-focus': 'c:' + r.id },
-    el('div', { class: 't' }, state ? el('span', { class: 'run' + (state === 'busy' ? '' : ' ' + state) }) : null, el('span', { text: r.title }), activeBadge(state)),
+    el('div', { class: 't' }, state && state !== 'stuck' ? el('span', { class: 'run' + (state === 'busy' ? '' : ' ' + state) }) : null, el('span', { text: r.title }), activeBadge(state)),
     r.preview ? el('div', { class: 'p', text: r.preview }) : null)
   row.addEventListener('click', () => openChat(conn, r.id))
   row.addEventListener('contextmenu', e => { e.preventDefault(); const p = menuPoint(e, row); openChatMenu(conn, r.id, p.x, p.y) })
@@ -2513,11 +2517,20 @@ function remoteBusy(conn) {
   // Not connected, or with a query more than 3 minutes old, it isn't known: nothing is counted.
   if (!u || !S.conns[conn] || S.conns[conn].state !== 'ready' || Date.now() - u.at > 180000) { return [] }
   return u.list.filter(a => {
+    // A stuck one isn't work (remoteStuck): it doesn't make Hermes look busy.
+    if (a.status === 'stuck') { return false }
     const ch = S.chats.get(key(conn, a.id))
     // (3 s of margin: Hermes may still say "working" a moment after this window saw the end; if a new turn
     // starts at once, this window, which follows that chat, sees it start.)
     return !(ch && (busy(ch) || (ch.doneAt || 0) >= u.at - 3000))
   })
+}
+
+/** The chats Hermes has said "starting" in for minutes without starting them (see remoteBusy). */
+function remoteStuck(conn) {
+  const u = S.remote[conn]
+  if (!u || !S.conns[conn] || S.conns[conn].state !== 'ready' || Date.now() - u.at > 180000) { return [] }
+  return u.list.filter(a => a.status === 'stuck')
 }
 
 /**
@@ -4084,10 +4097,12 @@ for (const [box, key] of [['#lay-conns', 'conns'], ['#lay-cards', 'cards']]) {
 // ── Active chats: a badge in the list ────────────────────────────────────────────────────────
 /**
  * "working" if Hermes is at it in that chat right now; "needs you" if it's waiting for an answer of yours;
- * "starting" if it accepted a message there and hasn't started on it yet.
+ * "starting" if it accepted a message there and hasn't started on it yet; "stuck" if it has said that for
+ * minutes.
  */
 function activeBadge(state) {
   if (state === 'need') { return el('span', { class: 'live-badge need', title: tr('Hermes is waiting for you in this chat (a question or a permission). Open it to answer.') }, el('i'), tr('needs you')) }
+  if (state === 'stuck') { return el('span', { class: 'live-badge stuck', title: tr("Hermes has said for minutes that it is getting ready to answer in this chat, and it hasn't started. The message is most likely stuck in its queue (it happens when Hermes restarts with a message waiting). This chat isn't working.") }, tr('stuck')) }
   if (state === 'start') { return el('span', { class: 'live-badge start', title: tr('Hermes accepted a message in this chat and is getting ready to answer it (loading the model, or waiting its turn).') }, el('i'), tr('starting')) }
   if (state !== 'busy') { return null }
   return el('span', { class: 'live-badge busy', title: tr('Hermes is working in this chat') }, el('i'), tr('working'))

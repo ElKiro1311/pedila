@@ -623,6 +623,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
 /* "needs you": filled, so that it doesn't look like "working" with a gold or amber accent. */
 .live-badge.need { background: var(--warn); color: #261800; border-color: var(--warn); }
 .live-badge.start { background: transparent; color: var(--muted); border-color: color-mix(in srgb, var(--muted) 45%, transparent); }
+.live-badge.stuck { background: transparent; color: var(--warn-text); border-style: dashed; border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
 .live-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1s infinite; }
 .chat-row-wrap .chat-row .t .live-badge { margin-right: 14px; }
 

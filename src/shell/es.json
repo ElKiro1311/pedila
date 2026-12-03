@@ -265,6 +265,8 @@
  "needs you": "te necesita",
  "Hermes accepted a message in this chat and is getting ready to answer it (loading the model, or waiting its turn).": "Hermes aceptó un mensaje en este chat y se prepara para contestarlo (cargando el modelo o esperando su turno).",
  "starting": "preparando",
+ "stuck": "atascado",
+ "Hermes has said for minutes that it is getting ready to answer in this chat, and it hasn't started. The message is most likely stuck in its queue (it happens when Hermes restarts with a message waiting). This chat isn't working.": "Hermes lleva minutos diciendo que se prepara para contestar en este chat y no ha empezado. Lo más probable es que el mensaje se quedara atascado en su cola (pasa cuando Hermes se reinicia con un mensaje esperando). Este chat no está trabajando.",
  "Hermes is working in “{0}”. Open it to see its plan and its progress.": "Hermes está trabajando en «{0}». Ábrelo para ver su plan y su progreso.",
  "Hermes is working right now: updating restarts it and cuts off whatever it's doing. If you can, wait until it finishes (it installs itself after 10 minutes without being used).": "Hermes está trabajando ahora mismo: actualizarlo lo reinicia y corta lo que esté haciendo. Si puedes, espera a que termine (se instala solo cuando lleve 10 minutos sin usarse).",
  "Hermes is working: wait until it finishes": "Hermes está trabajando: espera a que termine",

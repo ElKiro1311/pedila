@@ -190,8 +190,8 @@ test("the PC's Hermes: with subagents or background processes it isn't updated (
   local.active = [{ id: 'x', status: 'working' }]
   for (let i = 0; i < 12; i++) { await hu.tickOne(local); t += MIN }
   assert.equal(runs, 0)
-  // Everything ends: 10 min later, yes.
-  local.active = []
+  // Everything ends (a stuck chat, a message Hermes never starts, doesn't count): 10 min later, yes.
+  local.active = [{ id: 'y', status: 'stuck' }]
   for (let i = 0; i < 9; i++) { await hu.tickOne(local); t += MIN }
   assert.equal(runs, 0, 'less than 10 min since the last thing running')
   t += 2 * MIN

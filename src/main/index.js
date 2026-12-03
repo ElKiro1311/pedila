@@ -690,9 +690,10 @@ function main() {
     // The chats Hermes is at work in. In the classic protocol "starting" is Hermes building a chat's agent,
     // which also happens when a chat is merely opened: only the new protocol's (a message accepted whose turn
     // hasn't started yet: the model loading, say) counts.
+    // (One that stays "starting" for minutes comes as "stuck": see activeList.)
     const liveChats = async c => {
       const list = await c.activeList()
-      return c.canonical ? list : list.filter(x => x.status !== 'starting')
+      return c.canonical ? list : list.filter(x => x.status !== 'starting' && x.status !== 'stuck')
     }
     handle('hp:usage', async id => {
       const c = connOf(id)

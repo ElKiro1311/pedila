@@ -189,6 +189,25 @@ test('chats working: active_list in both protocols', async () => {
   assert.deepEqual(await Connection.prototype.activeList.call(fake(null)), [])
 })
 
+test('chats working: a "starting" that goes on for minutes is "stuck"', async () => {
+  const { markStuck, STUCK_AFTER_MS } = require('../src/main/extras')
+  const seen = new Map()
+  const list = [{ id: 'A', status: 'starting' }, { id: 'B', status: 'working' }]
+  assert.deepEqual(markStuck(list, seen, 1000), list)
+  assert.deepEqual(markStuck(list, seen, 1000 + STUCK_AFTER_MS - 1).map(x => x.status), ['starting', 'working'])
+  assert.deepEqual(markStuck(list, seen, 1000 + STUCK_AFTER_MS).map(x => x.status), ['stuck', 'working'])
+  // The list given isn't changed.
+  assert.equal(list[0].status, 'starting')
+  // Once it starts (or leaves the list), the count starts over.
+  assert.deepEqual(markStuck([{ id: 'A', status: 'working' }], seen, 2000 + STUCK_AFTER_MS).map(x => x.status), ['working'])
+  assert.equal(seen.size, 0)
+  assert.deepEqual(markStuck(list, seen, 3000 + STUCK_AFTER_MS).map(x => x.status), ['starting', 'working'])
+  // activeList keeps the count between calls.
+  const { Connection } = require('../src/main/connection')
+  const c = { rpc: async () => ({ sessions: [{ id: 'E', session_key: 'E', status: 'starting' }] }), liveToStored: new Map(), startingSince: new Map([['E', Date.now() - STUCK_AFTER_MS]]) }
+  assert.deepEqual(await Connection.prototype.activeList.call(c), [{ id: 'E', status: 'stuck', title: '' }])
+})
+
 test('formats: tokens in K, M and B without "1000K"', async () => {
   const { kfmt } = await import('../src/shell/fmt.mjs')
   const cases = [

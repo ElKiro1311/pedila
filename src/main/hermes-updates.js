@@ -218,7 +218,8 @@ class HermesUpdates extends EventEmitter {
         const r = await c.transport.fetchJson('/api/sessions?limit=5&offset=0&min_messages=0&archived=include&order=recent', { timeoutMs: 20000 })
         if (r.status === 200 && r.json) { lastActive = newestActivity(r.json.sessions) } else { known = false }
       } catch { known = false }
-      try { if ((await c.activeList()).length) { busy = true } } catch { known = false }
+      // A stuck chat (a message Hermes never starts) doesn't hold the update back: no turn of it is running.
+      try { if ((await c.activeList()).some(x => x.status !== 'stuck')) { busy = true } } catch { known = false }
       try {
         const rb = rosterBusy(await c.rpc('subagent.roster', {}, 8000))
         if (rb === null) { known = false } else if (rb) { busy = true }

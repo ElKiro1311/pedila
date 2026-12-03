@@ -141,6 +141,29 @@ async function installUpdate(info, log, opts = {}) {
   return launchInstaller(file, log, opts)
 }
 
+/**
+ * How long a chat may stay "starting" before it counts as stuck. Hermes says "starting" while a message it
+ * accepted waits for its turn to begin; that takes seconds (minutes at most, while a model loads). A message
+ * left queued by a Hermes that restarted is never picked up, and Hermes keeps saying "starting" for it.
+ */
+const STUCK_AFTER_MS = 5 * 60000
+
+/**
+ * Hermes's list of active chats with each "starting" that has gone on for too long as "stuck". `seen` (id →
+ * ms) keeps since when each chat has been seen starting; it forgets the ones that stopped being so.
+ */
+function markStuck(list, seen, now = Date.now(), after = STUCK_AFTER_MS) {
+  const starting = new Set()
+  const out = list.map(x => {
+    if (x.status !== 'starting') { return x }
+    starting.add(x.id)
+    if (!seen.has(x.id)) { seen.set(x.id, now) }
+    return now - seen.get(x.id) >= after ? { ...x, status: 'stuck' } : x
+  })
+  for (const id of [...seen.keys()]) { if (!starting.has(id)) { seen.delete(id) } }
+  return out
+}
+
 /** Usage summary from the chat rows (all local). */
 function usageStats(rows, now = Date.now()) {
   const ms = v => { const n = Number(v); return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(v) || 0 }
@@ -237,4 +260,4 @@ function modelUsageFrom(j) {
   return [...out.values()].sort(byTokens).slice(0, 200)
 }
 
-module.exports = { checkUpdate, installUpdate, downloadUpdate, launchInstaller, verifiedFile, relaunchScript, usageStats, modelUsageFrom, newer, trayLabel, INSTALLER }
+module.exports = { checkUpdate, installUpdate, downloadUpdate, launchInstaller, verifiedFile, relaunchScript, usageStats, modelUsageFrom, newer, trayLabel, markStuck, STUCK_AFTER_MS, INSTALLER }
