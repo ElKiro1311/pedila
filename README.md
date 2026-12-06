@@ -63,7 +63,7 @@ That is what this app wants to be: the sandals that carry your messages to Herme
   - images (attach, paste or drag);
   - "Read only";
   - reasoning level;
-  - a model picker that marks the ones in the cloud with ☁;
+  - a model picker in a window of its own, with each provider in a column and every model marked Free, Local, Plan or Paid: filters, search, favorites, your recent models, each provider's quota, and the columns in the order you drag them to (or move them with Alt+← →), all of it usable with the keyboard;
   - quick phrases with "/".
 - **Notifications:** Windows notifications, a sound of its own when it finishes, a dot on the taskbar icon, and flashing if Windows notifications are off.
 - **More:**

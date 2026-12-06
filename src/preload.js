@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('hp', {
   send: (conn, sid, text, attachments) => call('hp:send', conn, sid, text, attachments || []),
   stop: (conn, sid) => call('hp:stop', conn, sid),
   answer: (conn, key, value) => call('hp:answer', conn, key, value),
-  models: conn => call('hp:models', conn),
+  models: (conn, refresh) => call('hp:models', conn, Boolean(refresh)),
   login: (user, pass) => call('hp:login', user, pass),
   logout: () => call('hp:logout'),
   retry: conn => call('hp:retry', conn),

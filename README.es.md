@@ -63,7 +63,7 @@ Eso quiere ser esta app: las sandalias que llevan tus mensajes hasta Hermes, est
   - imágenes (adjuntar, pegar o arrastrar);
   - «Solo consultar»;
   - nivel de razonamiento;
-  - selector de modelo, que marca con ☁ los que están en la nube;
+  - selector de modelo en una ventana propia, con cada proveedor en una columna y cada modelo marcado como Gratis, Local, Plan o De pago: filtros, búsqueda, favoritos, tus modelos recientes, la cuota de cada proveedor y las columnas en el orden en que las arrastres (o las muevas con Alt+← →), todo usable con el teclado;
   - frases rápidas con «/».
 - **Avisos:** avisos de Windows, un sonido propio al terminar, un punto en el icono de la barra de tareas y parpadeo si los avisos de Windows están apagados.
 - **Más:**

@@ -83,7 +83,6 @@
           </div>
         </div>
       </footer>
-      <div id="model-menu" class="menu" hidden></div>
       <div id="snip-menu" class="menu" hidden></div>
     </main>
 
@@ -124,63 +123,77 @@
           <h3>Appearance</h3>
           <p class="muted small theme-intro">Choose a theme: the change shows right away. Each one has a dark and a light version.</p>
           <div id="theme-grid" class="theme-grid" role="radiogroup" aria-label="Theme"></div>
-          <div class="row"><span>Mode</span><div class="segmented" data-set="look.theme">
-            <button data-v="system">System</button><button data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
-          <div class="row"><span>Accent color</span><div class="swatches" data-set="look.accent">
-            <button data-v="tema" title="The theme's"></button><button data-v="oro" title="Gold"></button><button data-v="violeta" title="Violet"></button><button data-v="azul" title="Blue"></button><button data-v="turquesa" title="Turquoise"></button><button data-v="ambar" title="Amber"></button><button data-v="rosa" title="Pink"></button></div></div>
-          <div class="row"><span>Text size</span><div class="segmented" data-set="look.textSize">
-            <button data-v="90">90%</button><button data-v="100">100%</button><button data-v="110">110%</button><button data-v="125">125%</button></div></div>
-          <div class="row"><span>Language</span><div class="segmented" data-set="language">
-            <button data-v="auto">Automatic</button><button data-v="en">English</button><button data-v="es">Español</button></div></div>
+          <div class="set-group">
+            <div class="row"><span>Mode</span><div class="segmented" data-set="look.theme">
+              <button data-v="system">System</button><button data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
+            <div class="row"><span>Accent color</span><div class="swatches" data-set="look.accent">
+              <button data-v="tema" title="The theme's"></button><button data-v="oro" title="Gold"></button><button data-v="violeta" title="Violet"></button><button data-v="azul" title="Blue"></button><button data-v="turquesa" title="Turquoise"></button><button data-v="ambar" title="Amber"></button><button data-v="rosa" title="Pink"></button></div></div>
+            <div class="row"><span>Text size</span><div class="segmented" data-set="look.textSize">
+              <button data-v="90">90%</button><button data-v="100">100%</button><button data-v="110">110%</button><button data-v="125">125%</button></div></div>
+            <div class="row"><span>Language</span><div class="segmented" data-set="language">
+              <button data-v="auto">Automatic</button><button data-v="en">English</button><button data-v="es">Español</button></div></div>
+          </div>
         </section>
         <section data-sec="layout" hidden>
           <h3>Layout</h3>
           <p class="muted small">Sort and hide whatever you like. You can also drag the tabs and the panel's cards right where they are (the cards, by their title).</p>
-          <div class="row"><span>Chat list</span><div class="segmented" id="lay-swap">
-            <button data-v="false">On the left</button><button data-v="true">On the right</button></div></div>
+          <div class="set-group">
+            <div class="row"><span>Chat list</span><div class="segmented" id="lay-swap">
+              <button data-v="false">On the left</button><button data-v="true">On the right</button></div></div>
+          </div>
           <h4>Who you talk to</h4>
           <div id="lay-conns" class="lay-list"></div>
           <h4>Panel cards</h4>
-          <div class="row"><span>Panel view</span><div class="segmented" data-set="window.panelView">
-            <button data-v="simple">Simple</button><button data-v="advanced">Advanced</button></div></div>
+          <div class="set-group">
+            <div class="row"><span>Panel view</span><div class="segmented" data-set="window.panelView">
+              <button data-v="simple">Simple</button><button data-v="advanced">Advanced</button></div></div>
+          </div>
           <p class="muted small">Choose which cards each of the two views shows. The panel's width is kept for each view too.</p>
           <div id="lay-cards" class="lay-list"></div>
           <h4>Buttons and extras</h4>
-          <div id="lay-show"></div>
+          <div id="lay-show" class="set-group"></div>
           <button id="lay-reset" class="btn-ghost">Back to the default layout</button>
         </section>
         <section data-sec="server" hidden>
           <h3>Server</h3>
-          <p class="muted">It tries the home address first; if that doesn't answer, the alternative one (a VPN's, such as ZeroTier or Tailscale, for when you're away).</p>
-          <label class="field">Home address<input id="srv-url-1" spellcheck="false"></label>
-          <label class="field">Alternative address<input id="srv-url-2" spellcheck="false"></label>
-          <div class="row"><span id="srv-session" class="muted"></span>
-            <div class="row-buttons"><button id="srv-save" class="btn-ghost">Save addresses</button><button id="srv-login" class="btn-ghost">Sign in</button><button id="srv-logout" class="btn-ghost danger">Sign out</button></div></div>
+          <p class="muted small">It tries the home address first; if that doesn't answer, the alternative one (a VPN's, such as ZeroTier or Tailscale, for when you're away).</p>
+          <div class="set-group">
+            <label class="field">Home address<input id="srv-url-1" spellcheck="false"></label>
+            <label class="field">Alternative address<input id="srv-url-2" spellcheck="false"></label>
+            <div class="row"><span id="srv-session" class="muted"></span>
+              <div class="row-buttons"><button id="srv-save" class="btn-ghost">Save addresses</button><button id="srv-login" class="btn-ghost">Sign in</button><button id="srv-logout" class="btn-ghost danger">Sign out</button></div></div>
+          </div>
         </section>
         <section data-sec="notifications" hidden>
           <h3>Windows notifications</h3>
           <p id="toasts-off" class="note-warn" hidden>Your Windows notifications are <strong>turned off</strong> (Settings → System → Notifications), so no app can show any. In the meantime, Pedila's taskbar button flashes when Hermes finishes or needs you.</p>
-          <label class="toggle"><input type="checkbox" data-set="notify.enabled"><span>Turn notifications on</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.done"><span>When Hermes finishes</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.needs"><span>When Hermes needs you (a permission or a question)</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.failed"><span>When something fails</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.sound"><span>With sound</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.chime"><span>Soft sound from the app when it finishes (it plays even if Windows notifications are off)</span></label>
-          <label class="toggle"><input type="checkbox" data-set="notify.badge"><span>Dot on the taskbar icon when there's an answer you haven't seen</span></label>
-          <div class="row"><span>Only if the answer took longer than</span><div class="segmented" data-set="notify.minDurationSec">
-            <button data-v="0">0 s</button><button data-v="10">10 s</button><button data-v="30">30 s</button><button data-v="60">1 min</button></div></div>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="notify.enabled"><span>Turn notifications on</span></label>
+          </div>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="notify.done"><span>When Hermes finishes</span></label>
+            <label class="toggle"><input type="checkbox" data-set="notify.needs"><span>When Hermes needs you (a permission or a question)</span></label>
+            <label class="toggle"><input type="checkbox" data-set="notify.failed"><span>When something fails</span></label>
+          </div>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="notify.sound"><span>With sound</span></label>
+            <label class="toggle"><input type="checkbox" data-set="notify.chime"><span>Soft sound from the app when it finishes (it plays even if Windows notifications are off)</span></label>
+            <label class="toggle"><input type="checkbox" data-set="notify.badge"><span>Dot on the taskbar icon when there's an answer you haven't seen</span></label>
+            <div class="row"><span>Only if the answer took longer than</span><div class="segmented" data-set="notify.minDurationSec">
+              <button data-v="0">0 s</button><button data-v="10">10 s</button><button data-v="30">30 s</button><button data-v="60">1 min</button></div></div>
+          </div>
           <p class="muted small">There are no notifications for the chat in front of you while the window is active.</p>
           <button id="test-notify" class="btn-ghost">Test notification</button>
         </section>
         <section data-sec="phrases" hidden>
           <h3>Quick phrases</h3>
-          <p class="muted">Type “/” at the beginning of the message and choose one (Tab or Enter uses the first).</p>
-          <div id="snip-list"></div>
+          <p class="muted small">Type “/” at the beginning of the message and choose one (Tab or Enter uses the first).</p>
+          <div id="snip-list" class="set-group"></div>
           <button id="snip-add" class="btn-ghost">＋ Add phrase</button>
         </section>
         <section data-sec="pet" hidden>
           <h3>Pet</h3>
-          <div class="pet-current">
+          <div class="pet-current set-card">
             <canvas id="settings-pet" width="192" height="208" aria-hidden="true"></canvas>
             <div class="grow">
               <div class="pet-name" id="settings-pet-name"></div>
@@ -189,36 +202,79 @@
             </div>
           </div>
           <p class="muted small">It lives at the foot of the sidebar and reacts to what Hermes does: it runs while Hermes works, goes over papers while it uses tools, waits when it needs you and jumps when it finishes. If you touch it, it waves.</p>
-          <label class="toggle"><input type="checkbox" data-set="pet.visible"><span>Show the pet</span></label>
-          <div class="row"><span>Size</span><div class="segmented" data-set="pet.size">
-            <button data-v="pequena">Small</button><button data-v="normal">Normal</button><button data-v="grande">Large</button></div></div>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="pet.visible"><span>Show the pet</span></label>
+            <div class="row"><span>Size</span><div class="segmented" data-set="pet.size">
+              <button data-v="pequena">Small</button><button data-v="normal">Normal</button><button data-v="grande">Large</button></div></div>
+          </div>
         </section>
         <section data-sec="window" hidden>
           <h3>Window</h3>
-          <label class="toggle"><input type="checkbox" data-set="window.closeToTray"><span>On closing, stay in the tray (next to the clock)</span></label>
-          <label class="toggle"><input type="checkbox" data-set="window.openAtLogin"><span>Start with Windows (it opens hidden in the tray; also in the tray icon's menu)</span></label>
-          <label class="toggle"><input type="checkbox" data-set="shortcut.enabled"><span>Ctrl+Alt+H shortcut to show or hide the app from anywhere</span></label>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="window.closeToTray"><span>On closing, stay in the tray (next to the clock)</span></label>
+            <label class="toggle"><input type="checkbox" data-set="window.openAtLogin"><span>Start with Windows (it opens hidden in the tray; also in the tray icon's menu)</span></label>
+            <label class="toggle"><input type="checkbox" data-set="shortcut.enabled"><span>Ctrl+Alt+H shortcut to show or hide the app from anywhere</span></label>
+          </div>
         </section>
         <section data-sec="about" hidden>
           <h3>About</h3>
-          <p><strong>Pedila</strong> <span id="about-version"></span></p>
-          <p class="muted">A simple window for your Hermes: the one on this PC (the same one Hermes Desktop uses, with the same chats) and the one on the server.</p>
+          <div class="about-card set-card">
+            <img class="about-icon" src="assets/icon.png" alt="">
+            <div class="grow">
+              <p class="about-name"><strong>Pedila</strong> <span id="about-version"></span></p>
+              <p class="muted small">A simple window for your Hermes: the one on this PC (the same one Hermes Desktop uses, with the same chats) and the one on the server.</p>
+            </div>
+          </div>
           <p class="muted small"><b>Pedila</b> (πέδιλα) are Hermes's winged sandals: “the beautiful sandals, immortal, golden, that carried him over the sea and over the boundless earth as fast as the breaths of the wind” (Homer, <i>Odyssey</i> 5.44–46).</p>
           <p class="muted small">Unofficial client for Hermes Agent; not made or endorsed by Nous Research. Code under the MIT license.</p>
           <p class="muted small" id="about-pet"></p>
           <button id="open-logs" class="btn-ghost">Open the logs folder</button>
           <h4>Updates</h4>
-          <label class="field">Updates folder (with its version.json)<input id="upd-url" spellcheck="false" placeholder="http://server:8185/pedila"></label>
-          <label class="toggle"><input type="checkbox" data-set="updates.auto"><span>Look for new versions on opening and every 6 hours</span></label>
-          <label class="toggle"><input type="checkbox" data-set="updates.autoInstall"><span>Install them automatically when you aren't using Pedila or the PC: 10 minutes without touching them, with nothing typed and not sent and Hermes not working. It opens again the way it was: in front only if you had it in front, and without taking the focus.</span></label>
-          <div class="row-buttons"><button id="upd-save" class="btn-ghost">Save address</button><button id="upd-check" class="btn-ghost">Check for updates</button><button id="upd-install" class="btn-primary" hidden>Update and restart</button><span id="upd-status" class="muted small"></span></div>
+          <div class="set-group">
+            <label class="field">Updates folder (with its version.json)<input id="upd-url" spellcheck="false" placeholder="http://server:8185/pedila"></label>
+            <label class="toggle"><input type="checkbox" data-set="updates.auto"><span>Look for new versions on opening and every 6 hours</span></label>
+            <label class="toggle"><input type="checkbox" data-set="updates.autoInstall"><span>Install them automatically when you aren't using Pedila or the PC: 10 minutes without touching them, with nothing typed and not sent and Hermes not working. It opens again the way it was: in front only if you had it in front, and without taking the focus.</span></label>
+            <div class="row-buttons"><button id="upd-save" class="btn-ghost">Save address</button><button id="upd-check" class="btn-ghost">Check for updates</button><button id="upd-install" class="btn-primary" hidden>Update and restart</button><span id="upd-status" class="muted small"></span></div>
+          </div>
           <h4>Hermes</h4>
-          <label class="toggle"><input type="checkbox" data-set="hermes.autoUpdate"><span>Update this PC's Hermes automatically when there's a new version and it has been unused for 10 minutes: no chats working or active, no subagents or background processes, and you not using Pedila or the PC</span></label>
+          <div class="set-group">
+            <label class="toggle"><input type="checkbox" data-set="hermes.autoUpdate"><span>Update this PC's Hermes automatically when there's a new version and it has been unused for 10 minutes: no chats working or active, no subagents or background processes, and you not using Pedila or the PC</span></label>
+          </div>
           <div id="hermes-upd"></div>
           <p class="muted small">Pedila checks every 6 hours whether there's a new version. A Hermes in Docker (like a server's) can't update itself: it's updated from its server, and here there's only a notice.</p>
         </section>
       </div>
       <button id="settings-close" class="icon-btn" aria-label="Close">✕</button>
+    </div>
+  </dialog>
+
+  <dialog id="model-dialog" aria-labelledby="mp-title">
+    <div class="mp">
+      <header class="mp-head">
+        <div class="mp-titles">
+          <h2 id="mp-title">Choose a model</h2>
+          <span id="mp-where" class="muted small"></span>
+        </div>
+        <div class="mp-search-wrap">
+          <input id="mp-search" type="search" placeholder="Search a model or a provider…" aria-label="Search a model or a provider" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="mp-refresh" class="icon-btn mp-icon" type="button" aria-label="Read the providers' catalogs again">↻</button>
+        <button id="mp-close" class="icon-btn mp-icon" type="button" aria-label="Close">✕</button>
+      </header>
+      <div class="mp-bar">
+        <div id="mp-filters" class="mp-filters" role="radiogroup" aria-label="Which models to show"></div>
+        <button id="mp-hidden" class="btn-ghost mp-hidden" type="button" hidden></button>
+      </div>
+      <div id="mp-quick" class="mp-quick" hidden></div>
+      <div id="mp-msg" class="mp-msg" role="status" hidden></div>
+      <div id="mp-cols" class="mp-cols"></div>
+      <footer class="mp-foot">
+        <button id="mp-default" class="mp-default" type="button" title="Use the model this Hermes has as its default"></button>
+        <span class="mp-legend" aria-hidden="true">
+          <span class="cost-badge free">Free</span><span class="cost-badge local">Local</span><span class="cost-badge plan">Plan</span><span class="cost-badge paid">Paid</span>
+        </span>
+        <span class="mp-keys muted small">↑ ↓ ← → move · Enter choose · F favorite · drag a header (or Alt+← →) to sort</span>
+      </footer>
     </div>
   </dialog>
 

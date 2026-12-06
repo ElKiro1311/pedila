@@ -63,6 +63,36 @@ const used = (names, ...spans) => {
   return { day, week, month }
 }
 
+// Sample model list (as the main process gives it): the home server, aggregators with free models (":free",
+// "-free", "free/"), a plan with its usage, paid APIs, a model your plan doesn't include and one rate-limited.
+const demoModel = (id, extra = {}) => ({ id, name: id, free: null, price: null, fast: false, reasoning: false, locked: false, limitedUntil: null, ...extra })
+const demoProvider = (id, name, models, extra = {}) => ({ id, name, aliases: [id, 'custom:' + id], local: false, own: false, paid: '', plan: false, current: false, warning: '', limitedUntil: null, usage: [], models: models.map(m => (typeof m === 'string' ? demoModel(m) : demoModel(m[0], m[1]))), ...extra })
+const priced = (input, output) => ({ free: false, price: { input, output } })
+const DEMO_MODELS = {
+  paid: ['openrouter', 'opencode-go', 'venice', 'deepseek', 'openference'],
+  current: { model: 'qwen3-32b', provider: 'home', local: true },
+  providers: [
+    demoProvider('home', 'My server', ['qwen3-32b', 'gemma-3-27b', '/models/Qwen3-VL-8B-Instruct-Q4_K_M.gguf', 'qwen3-8b'], { local: true, own: true, current: true }),
+    demoProvider('openrouter', 'OpenRouter', [
+      ['anthropic/claude-sonnet-5-5', priced('$3.00', '$15.00')], ['anthropic/claude-haiku-5-5', priced('$1.00', '$5.00')],
+      ['deepseek/deepseek-v4.1-flash', priced('$0.14', '$0.28')], 'deepseek/deepseek-v4.1-flash:free', 'deepseek/deepseek-r3:free',
+      ['google/gemini-3.1-pro', priced('$1.25', '$10.00')], ['google/gemini-3.1-flash', priced('$0.15', '$0.60')], 'google/gemma-4-27b-it:free',
+      'meta-llama/llama-4.1-maverick:free', ['mistralai/mistral-medium-4', priced('$0.40', '$2.00')], ['moonshotai/kimi-k3', priced('$0.60', '$2.50')],
+      ['openai/gpt-5.5', priced('$1.25', '$10.00')], ['openai/gpt-5.5-mini', priced('$0.25', '$2.00')], 'openai/gpt-oss-120b:free',
+      ['qwen/qwen3.8-flash', priced('$0.05', '$0.40')], 'qwen/qwen3.8-coder:free', ['x-ai/grok-5-fast', priced('$0.20', '$0.50')],
+      ['z-ai/glm-5.3', priced('$0.60', '$2.20')], 'z-ai/glm-5.3-air:free'
+    ], { paid: 'openrouter' }),
+    demoProvider('opencode-go', 'OpenCode Go', ['glm-5.3', 'glm-5.3-flash', 'kimi-k3', 'qwen3.8-coder', 'deepseek-v4.1', 'minimax-m3', 'minimax-m3-free', ['claude-haiku-5-5', { locked: true }]], {
+      paid: 'opencode-go', plan: true, usage: [{ label: '5 h', used: 2, resetsAt: new Date(now + 95 * 60e3).toISOString() }, { label: 'week', used: 1, resetsAt: new Date(now + 4 * 86400e3).toISOString() }]
+    }),
+    demoProvider('openference', 'Openference', ['GLM-5.3-Flash-Free', 'DeepSeek-V4.1-Flash-1017-Free', 'Qwen3.8-Coder', 'GLM-5.3', 'Kimi-K3'], { paid: 'openference' }),
+    demoProvider('venice', 'Venice', ['venice-uncensored', 'gemma-4-uncensored', ['deepseek-v4-flash', { limitedUntil: new Date(now + 40 * 60e3).toISOString() }], 'qwen3-235b', 'llama-4.1-70b'], { paid: 'venice' }),
+    demoProvider('deepseek', 'DeepSeek', [['deepseek-chat', priced('$0.27', '$1.10')], ['deepseek-reasoner', { ...priced('$0.55', '$2.19'), reasoning: true }]], { paid: 'deepseek' }),
+    demoProvider('apinex', 'APInex', ['free/glm-5.3-flash', 'free/qwen3.8-flash', 'glm-5.3']),
+    demoProvider('orcarouter', 'OrcaRouter', ['orcarouter/free', 'deepseek-v4.1-flash-free', 'glm-5.3-flash-free', 'kimi-k3', 'qwen3.8-max'])
+  ]
+}
+
 export const demoApi = {
   init: () => ok({ version: '0.2.0', demo: true, hour12: true, pet: DEMO_PET, dark: matchMedia('(prefers-color-scheme: dark)').matches, settings, connections: [{ id: 'local', name: 'This PC', state: 'ready', detail: '' }, { id: 'server', name: 'Server', state: 'login', detail: '' }] }),
   sessions: conn => (conn === 'server' ? Promise.resolve({ ok: false, error: 'You need to sign in', needLogin: true }) : ok(sessions[conn])),
@@ -116,12 +146,21 @@ export const demoApi = {
     setTimeout(() => emit({ conn, sid: p.sid, kind: 'complete', text: reply, outcome: 'completed', ms: 4000 }), t + 120)
     return ok({ ok: true })
   },
-  models: () => ok({ current: { model: 'qwen3-32b', provider: 'home' }, providers: [{ id: 'home', name: 'My server', local: true, models: [{ id: 'qwen3-32b', name: 'qwen3-32b' }, { id: 'gemma-3-27b', name: 'gemma-3-27b' }] }] }),
+  models: () => ok(DEMO_MODELS),
   login: () => ok({ ok: false, error: "There's no signing in in the demo." }),
   logout: () => ok(true),
   retry: () => ok(true),
   settings: patch => {
-    if (patch) { for (const [k, v] of Object.entries(patch)) { settings[k] = typeof v === 'object' && !Array.isArray(v) ? { ...settings[k], ...v } : v } }
+    for (const [k, v] of Object.entries(patch || {})) {
+      if (k === 'picker' && v && typeof v === 'object') {
+        // As the main process does: each connection's lists (favorites, recent…) one by one.
+        const p = { ...settings.picker }
+        for (const [c, lists] of Object.entries(v)) { p[c] = { ...(p[c] || {}), ...lists } }
+        settings.picker = p
+      } else {
+        settings[k] = typeof v === 'object' && v && !Array.isArray(v) ? { ...settings[k], ...v } : v
+      }
+    }
     return ok(settings)
   },
   viewing: () => ok(true),
@@ -149,7 +188,7 @@ export const demoApi = {
       // A second key for the same API, in reserve (`hermes auth add`).
       { kind: 'opencode-go', name: 'OpenCode Go · spare', ok: true, error: '', noApi: false, account: { id: 'b2', n: 2, of: 2, active: false, resting: false, until: null, hidden: 0 }, plan: null, unpriced: [], catalog: null, spent: used(['glm-5.3-flash'], { tokens: 0, calls: 0, cost: 0 }, { tokens: 210000, calls: 31, cost: 0.6 }, { tokens: 1900000, calls: 260, cost: 5.1 }), windows: [{ id: 'rolling', label: '5 h', percent: 0, estimate: null, resetsAt: new Date(now + 5 * 3600e3).toISOString() }, { id: 'weekly', label: 'week', percent: 12, estimate: null, resetsAt: new Date(now + 4 * 86400e3).toISOString() }, { id: 'monthly', label: 'month', percent: 41, estimate: null, resetsAt: new Date(now + 9 * 86400e3).toISOString() }] },
       { kind: 'deepseek', name: 'DeepSeek', ok: true, error: '', noApi: false, available: true, balances: [{ currency: 'USD', total: 4.21, granted: 0, toppedUp: 4.21 }], spent: used(['deepseek-flash'], { tokens: 91000, calls: 9, cost: 0.04 }, { tokens: 91000, calls: 9, cost: 0.04 }, { tokens: 91000, calls: 9, cost: 0.04 }) },
-      { kind: 'openference', name: 'Openference', ok: true, error: '', noApi: false, balance: 0, creditsTotal: 0, planName: 'Free', subscribed: false, expiresAt: null, active: true, windows: [], usage: { requests: 8, tokens: 25529, cost: 0 }, freeModels: [{ model: 'GLM-5.3-Flash-Free', until: '2026-12-04' }, { model: 'DeepSeek-V4.1-Flash-1017-Free', until: '2026-12-31' }], spent: used(['DeepSeek-V4.1-Flash-1017-Free', 'GLM-5.3-Flash-Free'], { tokens: 3430000, calls: 669, cost: 0 }, { tokens: 3430000, calls: 669, cost: 0 }, { tokens: 3430000, calls: 669, cost: 0 }) }
+      { kind: 'openference', name: 'Openference', ok: true, error: '', noApi: false, balance: 0, creditsTotal: 0, planName: 'Free', subscribed: false, expiresAt: null, active: true, windows: [], usage: { requests: 8, tokens: 25529, cost: 0 }, freeModels: [{ model: 'GLM-5.3-Flash-Free', until: '2026-12-04' }, { model: 'DeepSeek-V4.1-Flash-1017-Free', until: '2026-12-31' }, { model: 'Qwen3.8-Coder', until: '2026-12-20' }], spent: used(['DeepSeek-V4.1-Flash-1017-Free', 'GLM-5.3-Flash-Free'], { tokens: 3430000, calls: 669, cost: 0 }, { tokens: 3430000, calls: 669, cost: 0 }, { tokens: 3430000, calls: 669, cost: 0 }) }
     ] } }
     : { state: 'missing', paid: ['venice'], localModels: [] }),
   quotasUpdate: () => ok({ ok: true, restart: false }),

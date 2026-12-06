@@ -214,6 +214,92 @@ function onOwnNetwork(u) {
   } catch { return false }
 }
 
+/**
+ * A provider of Hermes's model.options, with what the model picker shows: where it is, whether it's a
+ * subscription, its limits and, for each model, its price (when Hermes knows it), whether it's free, whether it
+ * can't be chosen with your plan and until when it's rate-limited. Only plain values, so that it goes through IPC.
+ */
+function modelProvider(pv) {
+  pv = pv && typeof pv === 'object' ? pv : {}
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
+  // Only the object's own keys: a model called "constructor" or "__proto__" mustn't read Object's.
+  const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : undefined)
+  const ids = v => new Set((Array.isArray(v) ? v : []).filter(x => typeof x === 'string'))
+  const pricing = obj(pv.pricing)
+  const caps = obj(pv.capabilities)
+  const limit = obj(pv.limit)
+  const limitedModels = limit.scope === 'models' ? obj(limit.models) : {}
+  const locked = ids(pv.unavailable_models)
+  const freeIds = ids(pv.usage_free_models)
+  const usage = obj(pv.usage)
+  const valid = v => (Array.isArray(v) ? v : []).filter(w => w && typeof w === 'object' && num(w.used_percent) !== null)
+  // With several accounts (a pool of keys that Hermes rotates), each one has its windows: adding them up would
+  // make up a number. The provider shows the account with the most room left (the one a message can use), and
+  // which one it is: its label, or its place in Hermes's list (its id may be an opaque one, and isn't shown).
+  const accounts = (Array.isArray(usage.accounts) ? usage.accounts : []).filter(a => a && typeof a === 'object')
+  const measured = accounts.filter(a => valid(a.windows).length)
+  // An account Hermes has benched (in a cooldown, or with dead credentials) isn't the one a message goes
+  // through while there's another. And a window of one family of models (Claude's "Opus week") caps only those
+  // models, not the account.
+  const usable = measured.filter(a => a.state !== 'limited' && a.state !== 'unavailable')
+  const forAccount = ws => (ws.some(w => w.scope !== 'model') ? ws.filter(w => w.scope !== 'model') : ws)
+  const fullest = a => Math.max(...forAccount(valid(a.windows)).map(w => num(w.used_percent)))
+  const pool = usable.length ? usable : measured
+  const roomiest = pool.length ? pool.reduce((x, y) => (fullest(y) < fullest(x) ? y : x)) : null
+  const single = valid(usage.windows)
+  const windows = single.length ? single : roomiest ? valid(roomiest.windows) : []
+  const which = !single.length && roomiest && accounts.length > 1 ? { account: cut(str(roomiest.label), 40), accountNo: accounts.indexOf(roomiest) + 1 } : null
+  const url = pv.api_url || pv.base_url
+  const paid = paidKindOfProvider(pv)
+  // Nous's free trial ("Nous · free tier"): Hermes gives it without prices, and this mark is what says it's free.
+  const freeRow = pv.free_tier_row === true
+  const models = (Array.isArray(pv.models) ? pv.models : []).map(m => {
+    const id = typeof m === 'string' ? m : str(m && (m.id || m.model || m.name))
+    const name = typeof m === 'string' ? m : str(m && (m.name || m.label || m.id || m.model))
+    const p = obj(own(pricing, id))
+    const c = obj(own(caps, id))
+    const until = own(limitedModels, id)
+    const priced = str(p.input) || str(p.output)
+    return {
+      id,
+      name: cut(name || id, 200),
+      // true / false with a known price; null = Hermes doesn't know (the name or the provider decide).
+      free: freeRow || p.free === true || freeIds.has(id) ? true : priced && p.free === false ? false : null,
+      price: p.free !== true && priced ? { input: cut(str(p.input), 20), output: cut(str(p.output), 20) } : null,
+      fast: c.fast === true,
+      reasoning: c.reasoning === true,
+      locked: locked.has(id),
+      limitedUntil: typeof until === 'string' ? (isoOf(until) || '?') : null
+    }
+  // A longer id couldn't be sent back (Pedila takes 200 characters at most): better not to offer it.
+  }).filter(m => m.id && m.id.length <= 200)
+  return {
+    id: str(pv.slug || pv.id || pv.provider || pv.name),
+    name: str(pv.name || pv.label || pv.slug || pv.id),
+    // Its other names ("custom:home" for "home"): a chat may come with any of them.
+    aliases: [...ids(pv.aliases)].filter(a => a.length <= 100).slice(0, 10),
+    local: isLocalUrl(url),
+    own: onOwnNetwork(url),
+    paid,
+    // A subscription with usage windows (OpenCode Go, Codex, a Nous plan…): its models spend the plan's quota,
+    // not a balance. A pay-as-you-go API may come with a window too (OpenRouter's, for a key with a spending
+    // limit): that's still your balance, so it doesn't make a plan.
+    // Codex is always ChatGPT's subscription: it's a plan also before Hermes has its usage (just after starting,
+    // or with stale numbers). Claude through Anthropic may be a subscription or an API key: only its windows tell.
+    plan: Boolean(pv.plan_usage && typeof pv.plan_usage === 'object') || paid === 'opencode-go' || str(pv.slug || pv.id) === 'openai-codex' || (windows.length > 0 && !paid),
+    current: pv.is_current === true,
+    warning: cut(str(pv.warning), 300),
+    // The whole account is rate-limited until then ('?' = Hermes doesn't say until when).
+    limitedUntil: limit.scope === 'account' ? (isoOf(limit.resets_at) || '?') : null,
+    // modelOnly: a window of one family of models (it doesn't fill the provider's bar).
+    usage: windows.slice(0, 8).map(w => ({
+      label: cut(str(w.label), 40), used: Math.max(0, Math.min(100, num(w.used_percent))), resetsAt: isoOf(w.resets_at),
+      ...(w.scope === 'model' ? { modelOnly: true } : {}), ...(which || {})
+    })),
+    models
+  }
+}
+
 /** "::ffff:7f00:1" (that's how URL writes them) → "127.0.0.1". */
 function mappedV4(h) {
   const [hi, lo] = h.split(':').slice(-2).map(x => parseInt(x, 16))
@@ -1179,22 +1265,21 @@ class Connection extends EventEmitter {
     return normalizeTranscript(rows)
   }
 
-  async modelOptions() {
-    const r = await this.rpc('model.options', {}, 30000)
-    const providers = (Array.isArray(r && r.providers) ? r.providers : []).map(pv => ({
-      id: str(pv.slug || pv.id || pv.provider || pv.name),
-      name: str(pv.name || pv.label || pv.slug || pv.id),
-      local: isLocalUrl(pv.api_url || pv.base_url),
-      own: onOwnNetwork(pv.api_url || pv.base_url),
-      paid: paidKindOfProvider(pv),
-      models: (Array.isArray(pv.models) ? pv.models : []).map(m => (typeof m === 'string' ? { id: m, name: m } : { id: str(m.id || m.model || m.name), name: str(m.name || m.label || m.id || m.model) })).filter(m => m.id)
-    })).filter(pv => pv.id && pv.models.length)
+  /**
+   * Hermes's models, provider by provider. `refresh` asks Hermes to read every provider's catalog again (slower:
+   * up to a minute or two); without it Hermes answers from what it has cached.
+   */
+  async modelOptions(refresh = false) {
+    const r = await this.rpc('model.options', refresh ? { refresh: true } : {}, refresh ? 150000 : 30000)
+    const providers = (Array.isArray(r && r.providers) ? r.providers : []).map(modelProvider).filter(pv => pv.id && pv.models.length)
     const curProvider = str(r && r.provider)
-    const cur = providers.find(pv => pv.id.toLowerCase() === curProvider.toLowerCase())
+    const same = name => name.toLowerCase() === curProvider.toLowerCase()
+    const cur = providers.find(pv => same(pv.id) || pv.aliases.some(same)) || providers.find(pv => pv.current)
     return {
       // The paid APIs that Hermes has set (to offer turning their quotas on).
       paid: [...new Set(providers.map(pv => pv.paid).filter(Boolean))],
-      current: { model: str(r && r.model), provider: curProvider, local: Boolean(cur && cur.local) },
+      // The provider by the name of its column (Hermes may give another of its names).
+      current: { model: str(r && r.model), provider: cur ? cur.id : curProvider, local: Boolean(cur && cur.local) },
       providers: [...providers.filter(pv => pv.local), ...providers.filter(pv => !pv.local)]
     }
   }
@@ -1360,4 +1445,4 @@ class Connection extends EventEmitter {
   }
 }
 
-module.exports = { quotaData, quotaPluginOutdated, QUOTA_PLUGIN_WANT, paidKindOf, paidKindOfProvider, Connection, normalizeTranscript, sessionRow, argsSummary, boundInput, hermesToolOutput, hermesFailed, splitCompaction, contentImages, isLocalUrl, onOwnNetwork, todoSnapshot, todoStateOf, isTodoCall }
+module.exports = { modelProvider, quotaData, quotaPluginOutdated, QUOTA_PLUGIN_WANT, paidKindOf, paidKindOfProvider, Connection, normalizeTranscript, sessionRow, argsSummary, boundInput, hermesToolOutput, hermesFailed, splitCompaction, contentImages, isLocalUrl, onOwnNetwork, todoSnapshot, todoStateOf, isTodoCall }

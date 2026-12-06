@@ -37,6 +37,12 @@ const GROUP_ID = /^(?:active|pinned|today|yesterday|week|older|m:\d{4}-(?:0[1-9]
 // How many each connection keeps, the last ones added (the screen turns the months of an earlier year into
 // that year, so there are a few dozen at most).
 const COLLAPSED_MAX = 64
+// The model picker of each connection: favorite models, the last ones chosen, the order of its columns (the
+// providers), the providers hidden and whether Hermes's default was chosen on purpose for new chats (then
+// Pedila doesn't propose a model on your network instead). How many of each list it keeps:
+const PICKER_MAX = { favorites: 60, recent: 8, order: 60, hidden: 60 }
+
+const emptyPicker = () => ({ favorites: [], recent: [], order: [], hidden: [], hermesDefault: false })
 
 function defaultLayout() {
   return {
@@ -118,6 +124,8 @@ function defaults() {
     layout: defaultLayout(),
     // The chat list: the groups (pinned, today, yesterday…) collapsed in each connection's list.
     list: { collapsed: { local: [], server: [] } },
+    // The model picker of each connection (see PICKER_MAX).
+    picker: { local: emptyPicker(), server: emptyPicker() },
     secrets: { server: null }
   }
 }
@@ -133,6 +141,31 @@ function groupIds(v) {
     out.push(x)
   }
   return out.slice(-COLLAPSED_MAX)
+}
+
+/** A connection's model picker: provider names and models as Hermes gives them, without repeats, the last ones that fit. */
+function sanitizePicker(raw) {
+  const p = emptyPicker()
+  if (!isObj(raw)) { return p }
+  const name = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
+  const models = (v, max) => {
+    const seen = new Set()
+    const out = []
+    for (const x of Array.isArray(v) ? v : []) {
+      if (!isObj(x) || !name(x.provider, 100) || !name(x.model, 200)) { continue }
+      const k = x.provider + '\n' + x.model
+      if (!seen.has(k)) { seen.add(k); out.push({ provider: x.provider, model: x.model }) }
+    }
+    return out
+  }
+  const names = v => [...new Set((Array.isArray(v) ? v : []).filter(x => name(x, 100)))]
+  // The favorites keep the ones added last; the recent ones and the order, the first ones (newest first).
+  p.favorites = models(raw.favorites).slice(-PICKER_MAX.favorites)
+  p.recent = models(raw.recent).slice(0, PICKER_MAX.recent)
+  p.order = names(raw.order).slice(0, PICKER_MAX.order)
+  p.hidden = names(raw.hidden).slice(0, PICKER_MAX.hidden)
+  p.hermesDefault = raw.hermesDefault === true
+  return p
 }
 
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v)
@@ -208,6 +241,8 @@ function sanitize(raw) {
   const list = isObj(raw.list) ? raw.list : {}
   const collapsed = isObj(list.collapsed) ? list.collapsed : {}
   for (const c of ['local', 'server']) { s.list.collapsed[c] = groupIds(collapsed[c]) }
+  const picker = isObj(raw.picker) ? raw.picker : {}
+  for (const c of ['local', 'server']) { s.picker[c] = sanitizePicker(picker[c]) }
   const sec = isObj(raw.secrets) ? raw.secrets : {}
   s.secrets.server = typeof sec.server === 'string' && sec.server.length < 20000 ? sec.server : null
   return s
@@ -250,6 +285,12 @@ class Settings {
     if (isObj(partial.list) && isObj(partial.list.collapsed)) {
       next.list = { ...next.list, collapsed: { ...next.list.collapsed, ...partial.list.collapsed } }
     }
+    // The model picker the same way, and each of its lists on its own (favorites, recent, order, hidden).
+    if (isObj(partial.picker)) {
+      for (const c of ['local', 'server']) {
+        if (isObj(partial.picker[c])) { next.picker = { ...next.picker, [c]: { ...next.picker[c], ...partial.picker[c] } } }
+      }
+    }
     if (partial.lastConnection !== undefined) { next.lastConnection = partial.lastConnection }
     if (partial.language !== undefined) { next.language = partial.language }
     if (Array.isArray(partial.snippets)) { next.snippets = partial.snippets }
@@ -266,4 +307,4 @@ class Settings {
   }
 }
 
-module.exports = { Settings, sanitize, defaults, defaultLayout, LAYOUT_CARDS, PANEL_VIEWS, ACCENTS, PALETTES, THEMES, LANGUAGES, PET_SIZES, DEFAULT_PET, SLUG, SIDE_WIDTH, PANEL_WIDTH, GROUP_ID, COLLAPSED_MAX }
+module.exports = { Settings, sanitize, sanitizePicker, PICKER_MAX, defaults, defaultLayout, LAYOUT_CARDS, PANEL_VIEWS, ACCENTS, PALETTES, THEMES, LANGUAGES, PET_SIZES, DEFAULT_PET, SLUG, SIDE_WIDTH, PANEL_WIDTH, GROUP_ID, COLLAPSED_MAX }

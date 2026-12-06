@@ -619,7 +619,7 @@ function main() {
       if (typeof key !== 'string' || key.length > 300) { throw new Error(tr('invalid request')) }
       return connOf(id).answer(key, value)
     })
-    handle('hp:models', id => connOf(id).modelOptions())
+    handle('hp:models', (id, refresh) => connOf(id).modelOptions(refresh === true))
     handle('hp:archived', id => connOf(id).archived())
     handle('hp:search', (id, q) => {
       if (typeof q !== 'string' || q.trim().length < 2) { return [] }

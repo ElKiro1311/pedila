@@ -4,6 +4,7 @@ import { describeTool, groupSummary, failedText } from './tools.mjs'
 import { listGroups, chatGroup, normalizeCollapsed } from './groups.mjs'
 import { tr, setLang, getLang, locale, translateDom } from './i18n.mjs'
 import { keyState, pluginNotice, quotaTotal, usedOf, localUse, nextPeak, NEARLY } from './quotas.mjs'
+import { costOf, costLabel, costTitle, FILTERS, filterPasses, matcher, vendorGroups, shortName, orderProviders, filterCounts, modelKey, pushRecent, toggleFavorite } from './models.mjs'
 import { kfmt, setHour12, hhmm, full, clock, dayLabel, span, ago, tokensOf, modelName, tasksLine, usd, money, nextUtcReset, dayAhead, pct1, pctShort, trunc1 } from './fmt.mjs'
 
 const demo = new URLSearchParams(location.search).get('demo') === '1'
@@ -200,12 +201,17 @@ function renderThemeGrid() {
       card.addEventListener('click', () => saveSetting({ look: { palette: p.id, accent: 'tema' } }))
       grid.append(card)
     }
+    // With the arrows you go through the themes to see them: your accent color stays (a click on a theme takes
+    // its own accent, as always).
+    radioKeys(grid, () => [...grid.children], card => saveSetting({ look: { palette: card.dataset.palette } }))
   }
+  const known = [...grid.children].some(c => c.dataset.palette === S.settings.look.palette)
   for (const card of grid.children) {
     card.dataset.mode = mode
     const on = card.dataset.palette === S.settings.look.palette
     card.classList.toggle('active', on)
     card.setAttribute('aria-checked', String(on))
+    card.tabIndex = on || (!known && card === grid.firstElementChild) ? 0 : -1
     const pet = card.querySelector('.tp-pet')
     if (pet) { pet.style.backgroundImage = `url("${PEDILA_SHEET}")` }
   }
@@ -618,6 +624,7 @@ function setTopbar() {
 }
 
 function newChatView() {
+  pickerFollows(S.active, null)
   S.current = { conn: S.active, sid: null }
   call(api.viewing, S.active, null, '').catch(() => {})
   setTopbar()
@@ -631,6 +638,7 @@ function newChatView() {
 }
 
 async function openChat(conn, sid) {
+  pickerFollows(conn, sid)
   if (conn !== S.active) {
     S.active = conn
     renderConnSwitch()
@@ -1055,6 +1063,8 @@ async function onSendClick() {
       const r = await call(api.newChat, conn, { ...(choice ? { model: choice.model, provider: choice.provider } : {}), ...(S.reasoning ? { reasoning: S.reasoning } : {}) })
       sid = r.sid
       S.current = { conn, sid }
+      // The picker, if it was opened meanwhile, was for a new chat: this one is a chat now.
+      pickerFollows(conn, sid)
       const nc = chat(conn, sid)
       nc.loaded = true
       nc.title = cutTitle(text)
@@ -1165,34 +1175,99 @@ function showToastLine(text) {
 }
 
 // ── Models ───────────────────────────────────────────────────────────────────────────────────
-function updateModelPill() {
-  const p = $('#model-pill')
-  const ch = currentChat()
-  if (ch) {
-    p.textContent = ch.model ? tr('Model: {0}', ch.model) : tr("The chat's model")
-    p.disabled = false
-    p.title = tr("Change this chat's model (from your next message on)")
-    return
-  }
+/**
+ * A provider as the picker shows it: with what Pedila's quota plugin knows on top of Hermes (Openference says
+ * which of its models are free right now, and until when).
+ */
+function withQuotaFacts(pv, conn) {
+  if (pv.paid !== 'openference') { return pv }
+  const q = Q.data[conn]
+  const provs = q && q.data && Array.isArray(q.data.providers) ? q.data.providers : []
+  const free = provs.filter(p => p.kind === 'openference' && Array.isArray(p.freeModels)).flatMap(p => p.freeModels)
+  if (!free.length) { return pv }
+  return { ...pv, freeModels: new Set(free.map(m => m.model)), freeUntil: new Map(free.filter(m => m.until).map(m => [m.model, m.until])) }
+}
+
+/**
+ * Model `id` of `provider` (by any of its names) in that connection's list: { pv, m }, or null. Without a
+ * provider, or with a name the list doesn't know, only if a single provider has that model. A provider of the
+ * list that doesn't have it gives null: another one that has a model with that id doesn't stand in for it.
+ */
+function findModel(conn, provider, id) {
+  const opts = S.models[conn]
+  if (!opts || !id) { return null }
+  const has = opts.providers.filter(pv => pv.models.some(x => x.id === id))
+  const named = pv => pv.id === provider || (Array.isArray(pv.aliases) && pv.aliases.includes(provider))
+  const known = Boolean(provider) && opts.providers.some(named)
+  const pv = known ? has.find(named) : has.length === 1 ? has[0] : null
+  return pv ? { pv: withQuotaFacts(pv, conn), m: pv.models.find(x => x.id === id) } : null
+}
+
+/**
+ * The model a new chat would start with, in words (for the panel): its name and what it costs. `bare`: Hermes's
+ * default without saying that it's the default.
+ */
+function newChatModel(bare = false) {
   const conn = S.current.conn
   const choice = S.modelChoice[conn]
   const opts = S.models[conn]
-  if (choice) {
-    p.textContent = tr('Model: {0}{1}', choice.model, choice.local === false ? ' ☁' : '')
-  } else if (opts && opts.current.model) {
-    p.textContent = tr('Model: default ({0}{1})', opts.current.model, opts.current.local ? '' : ' ☁')
-  } else {
-    p.textContent = tr('Model: default')
+  const cost = (provider, id, local) => {
+    const f = findModel(conn, provider, id)
+    const c = f ? costOf(f.pv, f.m) : local ? 'local' : ''
+    return c ? ' · ' + costLabel(c) : ''
   }
+  if (choice) { return modelName(choice.model) + cost(choice.provider, choice.model, choice.local) }
+  if (opts && opts.current.model) {
+    const c = cost(opts.current.provider, opts.current.model, opts.current.local)
+    return bare ? modelName(opts.current.model) + c : tr('default ({0}{1})', modelName(opts.current.model), c)
+  }
+  return tr('default')
+}
+
+/** The model button of the writing box: the model's name, what it costs and an arrow. */
+function updateModelPill() {
+  const p = $('#model-pill')
+  const conn = S.current.conn
+  const ch = currentChat()
+  const choice = S.modelChoice[conn]
+  const opts = S.models[conn]
+  let name = ''
+  let provider = ''
+  let isDefault = false
+  if (ch) {
+    name = ch.model || ''
+    provider = ch.provider || ''
+  } else if (choice) {
+    name = choice.model
+    provider = choice.provider
+  } else if (opts && opts.current.model) {
+    name = opts.current.model
+    provider = opts.current.provider
+    isDefault = true
+  }
+  const f = name ? findModel(conn, provider, name) : null
+  const cost = f ? costOf(f.pv, f.m) : !ch && choice && choice.local ? 'local' : ''
+  const label = name ? modelName(name) : ch ? tr("The chat's model") : tr("Hermes's default model")
+  // (replaceChildren would write a null as the text "null".)
+  p.replaceChildren(...[
+    el('span', { class: 'mpill-name', text: label }),
+    isDefault ? el('span', { class: 'mpill-def', text: tr('default') }) : null,
+    cost ? el('span', { class: 'cost-badge ' + cost, text: costLabel(cost) }) : null,
+    el('span', { class: 'mpill-chev', 'aria-hidden': 'true' })].filter(Boolean))
   p.disabled = false
-  p.title = choice && choice.local === false || (!choice && opts && !opts.current.local)
-    ? tr('Careful: this model is in the cloud, not on your network. Click to choose another one.')
-    : tr('Model for this new chat')
+  const where = f ? f.pv.name : provider
+  p.title = [
+    name ? (where ? `${name} · ${where}` : name) : '',
+    cost ? costTitle(cost) : '',
+    ch ? tr("Change this chat's model (from your next message on)") : tr('Choose the model for this new chat')
+  ].filter(Boolean).join('\n')
+  p.setAttribute('aria-label', tr('Model: {0}', label + (isDefault ? ' · ' + tr('default') : '') + (cost ? ` (${costLabel(cost)})` : '')))
 }
 
 /**
  * On opening a new chat: if that Hermes's default is in the cloud and there are models on your network, it
- * proposes the first local one (it isn't saved until you choose it).
+ * proposes the first local one (it isn't saved until you choose it). Not if you chose Hermes's default on
+ * purpose in the picker.
  */
 async function ensureModelDefault(conn) {
   if (S.conns[conn].state !== 'ready') { return }
@@ -1200,101 +1275,608 @@ async function ensureModelDefault(conn) {
     try { S.models[conn] = await call(api.models, conn) } catch { return }
   }
   const opts = S.models[conn]
-  if (!S.modelChoice[conn] && !opts.current.local) {
+  if (!S.modelChoice[conn] && !opts.current.local && !pickerPrefs(conn).hermesDefault) {
     const local = opts.providers.find(pv => pv.local && pv.models.length)
     if (local) { S.modelChoice[conn] = { model: local.models[0].id, provider: local.id, local: true, auto: true } }
   }
   if (!S.current.sid && S.current.conn === conn) { updateModelPill() }
 }
 
-async function openModelMenu() {
-  const conn = S.current.conn
-  const menu = $('#model-menu')
-  if (!menu.hidden) { menu.hidden = true; return }
-  menu.replaceChildren(el('div', { class: 'mh', text: tr('Loading models…') }))
-  placeMenu(menu)
-  menu.hidden = false
+// ── The model picker: a window with every provider side by side ──────────────────────────────
+// Each provider is a column with its models below (a big catalog, grouped by vendor), and each model says what
+// it costs. Filters by cost, a search, favorites (★) and the last ones chosen; the columns can be dragged into
+// another order and hidden. With the keyboard: the arrows move through the models (← → between providers),
+// Enter chooses, F marks a favorite and Esc closes.
+const MP = { conn: 'local', sid: null, q: '', filter: 'all', showHidden: false, loading: false, refreshing: false, dragging: false, error: '', seq: 0, focusKey: '', scroll: new Map() }
+const MP_FILTER_KEY = 'pedila.modelos.filtro'
+const MP_FILTERS = () => [['all', tr('All models')], ['free', tr('Free')], ['local', tr('On your network')], ['paid', tr('Paid')]]
+
+const pickerPrefs = (conn = MP.conn) => {
+  const p = S.settings && S.settings.picker && S.settings.picker[conn]
+  return { favorites: [], recent: [], order: [], hidden: [], ...(p || {}) }
+}
+
+/** Saves part of a connection's picker (favorites, recent, order, hidden): the screen changes at once. */
+function savePicker(patch, conn = MP.conn) {
+  const cur = pickerPrefs(conn)
+  S.settings.picker = { ...(S.settings.picker || {}), [conn]: { ...cur, ...patch } }
+  call(api.settings, { picker: { [conn]: patch } }).catch(e => {
+    showToastLine(tr("Couldn't save the setting: {0}", e.message))
+    call(api.settings).then(st => { S.settings = st; if ($('#model-dialog').open) { renderPicker() } }).catch(() => {})
+  })
+}
+
+function savedFilter() {
+  try { const f = localStorage.getItem(MP_FILTER_KEY); return Object.hasOwn(FILTERS, f) ? f : 'all' } catch { return 'all' }
+}
+
+async function openModelPicker() {
+  const dlg = $('#model-dialog')
+  MP.conn = S.current.conn
+  MP.sid = S.current.sid
+  MP.q = ''
+  MP.filter = savedFilter()
+  MP.showHidden = false
+  MP.error = ''
+  MP.focusKey = ''
+  MP.scroll.clear()
+  $('#mp-search').value = ''
+  MP.loading = !S.models[MP.conn]
+  renderPicker()
+  if (!dlg.open) { dlg.showModal() }
+  $('#mp-search').focus()
+  scrollToCurrent()
+  // Each provider's quota, if Pedila's plugin is in that Hermes (once a minute at most).
+  loadQuotas(MP.conn)
+  const seq = ++MP.seq
   try {
-    S.models[conn] = await call(api.models, conn)
+    const opts = await call(api.models, MP.conn)
+    if (seq !== MP.seq) { return }
+    S.models[MP.conn] = opts
+    MP.error = ''
   } catch (e) {
-    menu.replaceChildren(el('div', { class: 'mh', text: tr("Couldn't read the models: {0}", e.message) }))
-    return
+    if (seq === MP.seq) { MP.error = e.message }
   }
-  const opts = S.models[conn]
-  let showCloud = Boolean(S.modelChoice[conn] && S.modelChoice[conn].local === false)
-  let filter = ''
-  const pick = async choice => {
-    menu.hidden = true
-    const sid = S.current.sid
-    if (sid) {
-      const ch = chat(conn, sid)
-      try {
-        const opts = { model: choice ? choice.model : null, ...(choice && choice.provider ? { provider: choice.provider } : {}) }
-        let r = await call(api.chatOptions, conn, sid, opts)
-        // Hermes asks for confirmation for some models (cost, privacy, large context): its warning and, if
-        // you say yes, the same change with its code.
-        if (r && r.needsConfirm) {
-          const yes = await askBox({ title: tr('Switch to {0}?', r.model || (choice ? choice.model : tr('that model'))), text: r.message || tr('Hermes asks you to confirm this model.'), ok: tr('Switch') })
-          if (!yes) { return }
-          r = await call(api.chatOptions, conn, sid, { ...opts, confirm: r.confirm })
-          if (r && r.needsConfirm) { showNote(tr('Hermes asked for confirmation again: try once more.'), true); return }
-        }
-        if (r && r.model) { ch.model = r.model } else if (choice) { ch.model = choice.model }
-        updateModelPill()
-        setTopbar()
-        showNote(tr("This chat's model: {0}{1}.", choice ? choice.model : tr('the default one'), r && r.applied === 'next' ? tr(' (from your next message on)') : ''))
-      } catch (e) { showNote(tr("Couldn't change the model: {0}", e.message), true) }
-      return
-    }
-    S.modelChoice[conn] = choice
-    updateModelPill()
-    call(api.settings, { models: { [conn]: choice ? { model: choice.model, provider: choice.provider, local: choice.local } : null } }).catch(() => {})
-  }
-  const search = el('input', { class: 'menu-search', placeholder: tr('Search models…'), spellcheck: 'false' })
-  const list = el('div')
-  const draw = () => {
-    list.replaceChildren()
-    const q = filter.trim().toLowerCase()
-    const local = opts.providers.filter(pv => pv.local)
-    const cloud = opts.providers.filter(pv => !pv.local)
-    const cur = opts.current
-    if (!q) {
-      list.append(el('button', { class: S.modelChoice[conn] ? '' : 'active', text: tr("This Hermes's default{0}", cur.model ? ` (${cur.model}${cur.local ? '' : ' ☁'})` : ''), onclick: () => pick(null) }))
-    }
-    const group = (pv, cloudy) => {
-      const models = pv.models.filter(m => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q))
-      if (!models.length) { return }
-      list.append(el('div', { class: 'mh', text: `${pv.name || pv.id}${cloudy ? tr(' · in the cloud ☁') : tr(' · on your network')}` }))
-      for (const m of models) {
-        const c = S.modelChoice[conn]
-        const active = c && c.model === m.id && c.provider === pv.id
-        list.append(el('button', { class: active ? 'active' : '', text: m.name || m.id, onclick: () => pick({ model: m.id, provider: pv.id, local: !cloudy }) }))
-      }
-    }
-    for (const pv of local) { group(pv, false) }
-    const cloudCount = cloud.reduce((n, pv) => n + pv.models.length, 0)
-    if (cloudCount) {
-      if (showCloud || q) {
-        for (const pv of cloud) { group(pv, true) }
-      } else {
-        list.append(el('button', { class: 'more', text: tr('☁ Also show the cloud models ({0})', cloudCount), onclick: e => { e.stopPropagation(); showCloud = true; draw() } }))
-      }
-    }
-    if (!list.children.length) { list.append(el('div', { class: 'mh', text: tr('No model matches.') })) }
-  }
-  search.addEventListener('input', () => { filter = search.value; draw() })
-  menu.replaceChildren(search, list)
-  draw()
-  search.focus()
+  if (seq !== MP.seq) { return }
+  const first = MP.loading
+  MP.loading = false
+  if (dlg.open) { renderPicker(); if (first) { scrollToCurrent() } }
   updateModelPill()
 }
 
-function placeMenu(menu) {
-  const pill = $('#model-pill').getBoundingClientRect()
-  const main = $('#main').getBoundingClientRect()
-  menu.style.left = Math.max(10, pill.left - main.left) + 'px'
-  menu.style.bottom = (main.bottom - pill.top + 8) + 'px'
-  menu.style.top = 'auto'
+/** Reads every provider's catalog again (Hermes asks them; it can take a minute). */
+async function refreshPicker() {
+  if (MP.refreshing) { return }
+  MP.refreshing = true
+  renderPicker()
+  const seq = ++MP.seq
+  try {
+    const opts = await call(api.models, MP.conn, true)
+    if (seq === MP.seq) { S.models[MP.conn] = opts; MP.error = '' }
+  } catch (e) {
+    if (seq === MP.seq) { MP.error = e.message }
+  }
+  if (seq === MP.seq) {
+    MP.refreshing = false
+    if ($('#model-dialog').open) { renderPicker() }
+    updateModelPill()
+  }
+}
+
+/** What's chosen right now: { provider, model } (null = Hermes's default, for a new chat). */
+function pickedNow() {
+  if (MP.sid) {
+    const ch = chat(MP.conn, MP.sid)
+    return ch.model ? { provider: ch.provider || '', model: ch.model } : null
+  }
+  const c = S.modelChoice[MP.conn]
+  return c ? { provider: c.provider, model: c.model } : null
+}
+
+/**
+ * Closes the picker if the chat behind it is no longer the one it chooses for (a notice, the tray or Ctrl+N
+ * opened another one): what it would change isn't what it says any more.
+ */
+function pickerFollows(conn, sid) {
+  const dlg = $('#model-dialog')
+  if (dlg && dlg.open && (conn !== MP.conn || (sid || null) !== (MP.sid || null))) { dlg.close() }
+}
+
+async function pickModel(choice) {
+  const conn = MP.conn
+  const sid = MP.sid
+  const dlg = $('#model-dialog')
+  if (dlg.open) { dlg.close() }
+  // Into the recent ones once it's chosen (not if Hermes's confirmation gets a no, or the change fails).
+  const recent = () => (choice ? { recent: pushRecent(pickerPrefs(conn).recent, choice) } : {})
+  if (sid) {
+    const ch = chat(conn, sid)
+    // The note goes under the box of the chat in front: only if it's still this one (Hermes's confirmation may
+    // take a while, and another chat may be open by then).
+    const inFront = () => S.current.conn === conn && S.current.sid === sid
+    try {
+      const opts = { model: choice ? choice.model : null, ...(choice && choice.provider ? { provider: choice.provider } : {}) }
+      let r = await call(api.chatOptions, conn, sid, opts)
+      // Hermes asks for confirmation for some models (cost, privacy, large context): its warning and, if
+      // you say yes, the same change with its code.
+      if (r && r.needsConfirm) {
+        const yes = await askBox({ title: tr('Switch to {0}?', r.model || (choice ? choice.model : tr('that model'))), text: r.message || tr('Hermes asks you to confirm this model.'), ok: tr('Switch') })
+        if (!yes) { return }
+        r = await call(api.chatOptions, conn, sid, { ...opts, confirm: r.confirm })
+        if (r && r.needsConfirm) { showNote(tr('Hermes asked for confirmation again: try once more.'), true); return }
+      }
+      if (r && r.model) { ch.model = r.model } else if (choice) { ch.model = choice.model }
+      if (choice && choice.provider) { ch.provider = (r && r.provider) || choice.provider }
+      if (choice) { savePicker(recent(), conn) }
+      updateModelPill()
+      setTopbar()
+      if (inFront()) { showNote(tr("This chat's model: {0}{1}.", choice ? choice.model : tr('the default one'), r && r.applied === 'next' ? tr(' (from your next message on)') : '')) }
+    } catch (e) { showNote(tr("Couldn't change the model: {0}", e.message), true) }
+    return
+  }
+  S.modelChoice[conn] = choice
+  // Hermes's default chosen on purpose, while it's a model in the cloud, is kept as such: a new chat won't
+  // propose a model on your network instead. Chosen while it's on your network, it isn't marked: if Hermes's
+  // default later goes to the cloud (perhaps a paid one), Pedila still proposes yours.
+  const opts = S.models[conn]
+  savePicker({ ...recent(), hermesDefault: !choice && Boolean(opts && opts.current && !opts.current.local) }, conn)
+  updateModelPill()
+  schedulePanel()
+  call(api.settings, { models: { [conn]: choice ? { model: choice.model, provider: choice.provider, local: choice.local } : null } }).catch(() => {})
+}
+
+/** A cost badge: "Free", "Local", "Plan" or "Paid", with its help text. */
+const costBadge = (cost, extra = '') => el('span', { class: 'cost-badge ' + cost, text: costLabel(cost), title: costTitle(cost) + extra })
+
+/** The same as a dot (the chips, Hermes's default), with its name for screen readers. */
+const costDot = cost => el('i', { class: 'cost-dot ' + cost, role: 'img', 'aria-label': costLabel(cost) })
+
+/** A provider's quota for its column: from Pedila's plugin, or the plan's usage that Hermes gives. */
+function providerQuota(pv) {
+  const conn = MP.conn
+  const q = Q.data[conn]
+  const provs = q && q.state === 'ok' && q.data && Array.isArray(q.data.providers) ? q.data.providers : []
+  const mine = pv.paid ? provs.filter(p => p.kind === pv.paid) : []
+  if (mine.length) {
+    // With several keys of the same API, the one Hermes is using.
+    const p = mine.find(x => x.account && x.account.active) || mine[0]
+    const b = quotaBrief(p, conn)
+    return { pct: b.t.pct, text: b.t.pct === null ? b.value : tr('{0} used', b.value), warn: b.hot, title: b.tip + (b.tight ? '\n' + b.tight : '') }
+  }
+  if (pv.usage && pv.usage.length) {
+    // Hermes gives the plan's windows (5 hours, week, month…): the fullest one. With several accounts, they're
+    // the windows of the one with the most room left (see modelProvider), with its name.
+    // A window of a single family of models ("Opus week") doesn't fill the provider's bar: it's only listed.
+    const whole = pv.usage.filter(x => !x.modelOnly)
+    const w = (whole.length ? whole : pv.usage).reduce((a, x) => (x.used > a.used ? x : a))
+    return {
+      pct: w.used,
+      text: tr('{0} used', pctShort(w.used)),
+      warn: w.used >= NEARLY,
+      title: pv.usage.map(x => {
+        // The account by its label, or by its place in Hermes's list when it has none.
+        const account = x.account || (x.accountNo ? tr('account {0}', x.accountNo) : '')
+        return `${x.label || tr('Plan')}${account ? ` (${account})` : ''}: ${pctShort(x.used)}${x.resetsAt && Number.isFinite(Date.parse(x.resetsAt)) ? ' · ' + resetText(Date.parse(x.resetsAt)) : ''}`
+      }).join('\n')
+    }
+  }
+  return null
+}
+
+/** The providers as the picker draws them: in the saved order, with the hidden ones marked. */
+function pickerColumns() {
+  const opts = S.models[MP.conn]
+  if (!opts) { return [] }
+  const prefs = pickerPrefs()
+  const hidden = new Set(prefs.hidden)
+  return orderProviders(opts.providers.map(pv => withQuotaFacts(pv, MP.conn)), prefs.order).map(pv => ({ pv, hidden: hidden.has(pv.id) }))
+}
+
+/**
+ * Remembers where each column was scrolled and what had the focus (a model, a filter, a chip, a column's ✕):
+ * a repaint keeps both. Returns how to find that control again, if it isn't a model (null otherwise).
+ */
+function keepPickerPlace() {
+  for (const list of document.querySelectorAll('#mp-cols .mp-list')) { MP.scroll.set(list.dataset.id, list.scrollTop) }
+  const a = document.activeElement
+  if (!a || !a.closest || !a.closest('#model-dialog')) { return null }
+  if (a.closest('#mp-cols') && a.dataset.k) { MP.focusKey = a.dataset.k; return null }
+  const all = sel => [...document.querySelectorAll(sel)]
+  if (a.classList.contains('mp-filter')) { const f = a.dataset.f; return () => all('#mp-filters .mp-filter').find(b => b.dataset.f === f) }
+  if (a.classList.contains('mp-chip')) { const k = a.dataset.k; return () => all('#mp-quick .mp-chip').find(c => c.dataset.k === k) }
+  if (a.classList.contains('mp-hide')) {
+    const id = a.closest('.mp-col').dataset.id
+    return () => { const c = all('#mp-cols .mp-col').find(x => x.dataset.id === id); return c && c.querySelector('.mp-hide') }
+  }
+  return null
+}
+
+function renderPicker() {
+  const dlg = $('#model-dialog')
+  if (MP.dragging) { return }
+  const refocus = keepPickerPlace()
+  const conn = MP.conn
+  const opts = S.models[conn]
+  const ch = MP.sid ? chat(conn, MP.sid) : null
+  $('#mp-where').textContent = ch ? tr('{0} · for this chat, from your next message on', CONN_NAMES[conn]) : tr('{0} · for the new chat', CONN_NAMES[conn])
+  const refresh = $('#mp-refresh')
+  refresh.disabled = MP.refreshing || MP.loading
+  refresh.classList.toggle('spinning', MP.refreshing)
+  refresh.title = MP.refreshing ? tr('Reading the catalogs… (it can take a minute)') : tr("Read the providers' catalogs again")
+  const cols = pickerColumns()
+  const prefs = pickerPrefs()
+  const match = matcher(MP.q)
+  // The model chosen and Hermes's default, by their key (a chat's provider may come with another of its names).
+  const now = pickedNow()
+  const nowF = now ? findModel(conn, now.provider, now.model) : null
+  const pickedK = nowF ? modelKey(nowF.pv.id, nowF.m.id) : ''
+  const cur = opts && opts.current.model ? findModel(conn, opts.current.provider, opts.current.model) : null
+  const defaultK = cur ? modelKey(cur.pv.id, cur.m.id) : ''
+  const favs = new Set(prefs.favorites.map(x => modelKey(x.provider, x.model)))
+
+  // The filters, each with how many models it shows (the search counts too, and the hidden providers while
+  // they're shown; nothing while the list is loading). A group of radio buttons: one Tab stop, the arrows choose.
+  const counts = filterCounts(cols.filter(c => !c.hidden || MP.showHidden).map(c => ({ ...c.pv, models: match ? c.pv.models.filter(m => match(c.pv, m)) : c.pv.models })))
+  $('#mp-filters').replaceChildren(...MP_FILTERS().map(([id, name]) => el('button', {
+    class: 'mp-filter ' + id + (MP.filter === id ? ' active' : ''), role: 'radio', 'aria-checked': String(MP.filter === id), 'data-f': id,
+    tabindex: MP.filter === id ? '0' : '-1',
+    title: id === 'free' ? tr('Free models and the ones on your network') : id === 'paid' ? tr('Paid models and the ones of a subscription') : null,
+    onclick: () => { MP.filter = id; try { localStorage.setItem(MP_FILTER_KEY, id) } catch {} renderPicker() }
+  }, el('span', { text: name }), opts ? el('span', { class: 'mp-filter-n', text: String(counts[id]) }) : null)))
+  // Only the hidden providers that Hermes still has (one removed from Hermes has no column to show it again).
+  const hiddenNow = cols.filter(c => c.hidden).length
+  // With none hidden left, "show the hidden ones" ends too: the next ✕ hides its column for good.
+  if (!hiddenNow) { MP.showHidden = false }
+  const hiddenBtn = $('#mp-hidden')
+  hiddenBtn.hidden = !hiddenNow
+  hiddenBtn.textContent = MP.showHidden ? tr('Hide the hidden providers') : tr('Hidden providers ({0})', hiddenNow)
+  hiddenBtn.classList.toggle('active', MP.showHidden)
+
+  // Favorites and the last ones chosen, to choose them with one click.
+  const quick = []
+  const seen = new Set()
+  const chipFor = (x, fav) => {
+    const k = modelKey(x.provider, x.model)
+    if (seen.has(k)) { return null }
+    seen.add(k)
+    const f = findModel(conn, x.provider, x.model)
+    if (!f) { return null }
+    const cost = costOf(f.pv, f.m)
+    if (match && !match(f.pv, f.m, cost)) { return null }
+    const on = modelKey(f.pv.id, f.m.id) === pickedK
+    // One your plan no longer includes stays in sight, but it can't be chosen (as in its column).
+    return el('button', {
+      class: 'mp-chip' + (on ? ' on' : ''), 'data-k': k, disabled: f.m.locked, 'aria-current': on ? 'true' : null,
+      title: [`${f.m.id} · ${f.pv.name}`, costTitle(cost), f.m.locked ? tr("Your plan doesn't include it") : ''].filter(Boolean).join('\n'),
+      onclick: () => pickModel({ model: f.m.id, provider: f.pv.id, local: f.pv.local })
+    }, fav ? el('span', { class: 'mp-chip-star', text: '★', 'aria-hidden': 'true' }) : null,
+    el('span', { class: 'mp-chip-name', text: modelName(f.m.name || f.m.id) }), el('span', { class: 'mp-chip-prov', text: f.pv.name }), costDot(cost))
+  }
+  for (const x of prefs.favorites.slice().reverse()) { const c = chipFor(x, true); if (c) { quick.push(c) } }
+  const recent = []
+  for (const x of prefs.recent) { const c = chipFor(x, false); if (c) { recent.push(c) } }
+  const quickBox = $('#mp-quick')
+  quickBox.replaceChildren(...[
+    quick.length ? el('span', { class: 'mp-quick-h', text: tr('Favorites') }) : null, ...quick,
+    recent.length ? el('span', { class: 'mp-quick-h', text: tr('Recent') }) : null, ...recent].filter(Boolean))
+  quickBox.hidden = !quick.length && !recent.length
+
+  // The columns.
+  const box = $('#mp-cols')
+  const parts = []
+  if (MP.loading) {
+    parts.push(el('div', { class: 'mp-empty' }, el('span', { class: 'spin' }), el('span', { text: tr('Loading models…') })))
+  } else if (!opts) {
+    parts.push(el('div', { class: 'mp-empty' }, el('span', { text: MP.error ? tr("Couldn't read the models: {0}", MP.error) : tr('No models yet.') })))
+  } else {
+    let shown = 0
+    for (const { pv, hidden } of cols) {
+      if (hidden && !MP.showHidden) { continue }
+      const col = pickerColumn(pv, hidden, { match, pickedK, defaultK, favs })
+      if (col) { parts.push(col); shown++ }
+    }
+    if (!shown) {
+      parts.push(el('div', { class: 'mp-empty' }, el('span', { text: match ? tr('No model matches “{0}”.', MP.q.trim()) : tr('No model of this kind.') }),
+        MP.filter !== 'all' ? el('button', { class: 'btn-ghost', text: tr('See all the models'), onclick: () => { MP.filter = 'all'; try { localStorage.setItem(MP_FILTER_KEY, 'all') } catch {} renderPicker() } }) : null))
+    }
+  }
+  box.replaceChildren(...parts)
+  // With what was already known on screen, a failed reading goes as a notice above the columns.
+  const msg = $('#mp-msg')
+  msg.hidden = !(MP.error && opts)
+  msg.textContent = MP.error && opts ? tr("Couldn't read the models again: {0}", MP.error) : ''
+
+  // Hermes's default model, at the foot.
+  const def = $('#mp-default')
+  def.hidden = Boolean(MP.sid) || !opts
+  const isDef = !MP.sid && !S.modelChoice[conn]
+  def.classList.toggle('active', isDef)
+  if (isDef) { def.setAttribute('aria-current', 'true') } else { def.removeAttribute('aria-current') }
+  def.title = [tr('Use the model this Hermes has as its default'), cur ? costTitle(costOf(cur.pv, cur.m)) : ''].filter(Boolean).join('\n')
+  def.replaceChildren(...[el('span', { class: 'mp-def-k', text: tr("Hermes's default:") }),
+    el('span', { class: 'mp-def-v', text: opts && opts.current.model ? `${modelName(opts.current.model)}${cur ? ' · ' + cur.pv.name : ''}` : '—' }),
+    cur ? costDot(costOf(cur.pv, cur.m)) : null].filter(Boolean))
+
+  // The focus and each column's scroll, where they were. The models are a single Tab stop (the arrows move
+  // inside), never a disabled one: it couldn't take the focus.
+  for (const list of box.querySelectorAll('.mp-list')) { if (MP.scroll.has(list.dataset.id)) { list.scrollTop = MP.scroll.get(list.dataset.id) } }
+  const picks = [...box.querySelectorAll('.mp-pick')]
+  const back = MP.focusKey && picks.find(b => b.dataset.k === MP.focusKey)
+  for (const b of picks) { b.tabIndex = -1 }
+  const can = picks.filter(b => !b.disabled)
+  const tab = (back && !back.disabled ? back : null) || can.find(b => b.classList.contains('on')) || can[0]
+  if (tab) { tab.tabIndex = 0 }
+  if (!dlg.open || dlg.contains(document.activeElement)) { return }
+  // A model had the focus: that model again. Another control: that one, if it's still there (not a model
+  // from before, which may be out of sight).
+  const again = refocus ? refocus() : back
+  if (again) { again.focus({ preventScroll: true }) }
+  // What had the focus is gone (a hidden column's ✕): the search gets it, so that the keys still reach the window.
+  if (!dlg.contains(document.activeElement)) { $('#mp-search').focus({ preventScroll: true }) }
+}
+
+/** A provider's column: its name, where it is, its quota and its models (null if the filters leave none). */
+function pickerColumn(pv, hidden, { match, pickedK, defaultK, favs }) {
+  const groups = []
+  const costs = new Map(pv.models.map(m => [m.id, costOf(pv, m)]))
+  const passes = m => filterPasses(MP.filter, costs.get(m.id)) && (!match || match(pv, m, costs.get(m.id)))
+  const visible = pv.models.filter(passes)
+  if (!visible.length && !(hidden && MP.showHidden)) { return null }
+  // The favorites of this provider first, then the rest grouped by vendor (a big catalog). Each group goes in
+  // a box of its own, so that its heading stays on top only while its models are in sight.
+  const group = (cls, heading, models, vendor) => el('div', { class: 'mp-group' + cls },
+    heading ? el('div', { class: 'mp-vendor' + cls, text: heading }) : null,
+    ...models.map(m => pickerRow(pv, m, vendor, { pickedK, defaultK, favs, cost: costs.get(m.id) })))
+  const fav = visible.filter(m => favs.has(modelKey(pv.id, m.id)))
+  if (fav.length) { groups.push(group(' fav', tr('★ Favorites'), fav, '')) }
+  const rest = visible.filter(m => !favs.has(modelKey(pv.id, m.id)))
+  // (None left, no group: neither an empty heading nor a column that hides "No model here…".)
+  for (const g of rest.length ? vendorGroups(rest, match || MP.filter !== 'all' ? 30 : 15) : []) {
+    // After the favorites, the rest under a heading of their own (otherwise they'd look like more favorites).
+    groups.push(group('', g.vendor || (fav.length ? tr('Other models') : ''), g.models, g.vendor))
+  }
+  const q = providerQuota(pv)
+  const place = pv.local ? tr('On your network') : tr('In the cloud')
+  const kinds = new Set(visible.map(m => costs.get(m.id)))
+  const hide = el('button', {
+    class: 'mp-hide', type: 'button',
+    title: hidden ? tr('Show this provider again') : tr('Hide this provider (you can show it again from the top)'),
+    'aria-label': hidden ? tr('Show {0} again', pv.name) : tr('Hide {0}', pv.name),
+    text: hidden ? tr('Show') : '✕',
+    onclick: e => {
+      e.stopPropagation()
+      const set = new Set(pickerPrefs().hidden)
+      if (hidden) { set.delete(pv.id) } else { set.add(pv.id) }
+      savePicker({ hidden: [...set] })
+      renderPicker()
+    }
+  })
+  const head = el('header', { class: 'mp-col-head', title: tr('Drag to move this provider (or Alt+← → on one of its models)') },
+    el('div', { class: 'mp-col-top' },
+      el('span', { class: 'mp-col-name', text: pv.name, title: pv.name }),
+      visible.length === pv.models.length
+        ? el('span', { class: 'mp-col-n', text: String(pv.models.length) })
+        : el('span', { class: 'mp-col-n', text: `${visible.length}/${pv.models.length}`, title: tr('{0} of its {1} models', visible.length, pv.models.length) }),
+      hide),
+    el('div', { class: 'mp-col-sub' },
+      el('span', { class: 'mp-place ' + (pv.local ? 'local' : 'cloud') }, el('i', { 'aria-hidden': 'true' }), place),
+      pv.local ? null : kinds.size === 1 ? costBadge([...kinds][0]) : null),
+    q ? el('div', { class: 'mp-quota' + (q.warn ? ' warn' : ''), title: q.title },
+      q.pct === null ? null : quotaBar(q.pct),
+      el('span', { class: 'mp-quota-t', text: q.text })) : null,
+    pv.limitedUntil ? el('div', { class: 'mp-limit', text: pv.limitedUntil === '?' ? tr('Rate-limited for now') : tr('Rate-limited until {0}', clock(Date.parse(pv.limitedUntil))) }) : null,
+    pv.warning ? el('div', { class: 'mp-warn', text: pv.warning, title: pv.warning }) : null)
+  return el('section', { class: 'mp-col' + (hidden ? ' hidden-col' : '') + (pv.local ? ' local' : ''), 'data-id': pv.id, 'aria-label': pv.name },
+    head,
+    el('div', { class: 'mp-list', role: 'group', 'aria-label': pv.name, 'data-id': pv.id },
+      ...(groups.length ? groups : [el('div', { class: 'mp-none', text: tr('No model here with these filters.') })])))
+}
+
+function pickerRow(pv, m, vendor, { pickedK, defaultK, favs, cost }) {
+  const k = modelKey(pv.id, m.id)
+  const fav = favs.has(k)
+  const on = k === pickedK
+  const isDefault = k === defaultK
+  const until = pv.freeUntil && pv.freeUntil.get(m.id)
+  // Hermes gives the prices per million tokens ("$0.30"), or "free" for one that costs nothing.
+  const price = v => (!v ? '?' : v === 'free' ? '$0' : v)
+  const extra = [
+    m.price ? tr('{0} per million tokens read · {1} written', price(m.price.input), price(m.price.output)) : '',
+    until ? tr('Free until {0}', lastDay(until)) : '',
+    m.limitedUntil ? (m.limitedUntil === '?' ? tr('Rate-limited for now') : tr('Rate-limited until {0}', clock(Date.parse(m.limitedUntil)))) : '',
+    m.locked ? tr("Your plan doesn't include it") : '',
+    isDefault ? tr("Hermes's default model") : ''
+  ].filter(Boolean)
+  const pick = el('button', {
+    class: 'mp-pick' + (on ? ' on' : ''), type: 'button', 'aria-current': on ? 'true' : null, 'data-k': k,
+    disabled: m.locked, title: [m.id, costTitle(cost), ...extra].join('\n'),
+    onclick: () => pickModel({ model: m.id, provider: pv.id, local: pv.local })
+  },
+  el('span', { class: 'mp-name', text: shortName(m, vendor) }),
+  isDefault ? el('span', { class: 'mp-tag', text: tr('default') }) : null,
+  m.limitedUntil ? el('span', { class: 'mp-tag warn', text: '⏳' }) : null,
+  el('span', { class: 'cost-badge ' + cost, text: costLabel(cost) }))
+  // A model your plan doesn't include can't become a favorite (one that already was can stop being one).
+  const star = el('button', {
+    class: 'mp-star' + (fav ? ' on' : ''), type: 'button', tabindex: '-1', text: fav ? '★' : '☆', disabled: m.locked && !fav,
+    title: fav ? tr('Remove from favorites (F)') : tr('Add to favorites (F)'), 'aria-label': fav ? tr('Remove {0} from favorites', m.id) : tr('Add {0} to favorites', m.id),
+    onclick: e => { e.stopPropagation(); toggleFav(pv.id, m.id) }
+  })
+  return el('div', { class: 'mp-row' + (on ? ' on' : '') + (fav ? ' fav' : '') }, star, pick)
+}
+
+function toggleFav(provider, model) {
+  savePicker({ favorites: toggleFavorite(pickerPrefs().favorites, { provider, model }) })
+  renderPicker()
+}
+
+/** Shows the chosen model: its column in sight and the model in the middle of it. */
+function scrollToCurrent() {
+  const on = $('#mp-cols .mp-pick.on')
+  if (!on) { return }
+  const col = on.closest('.mp-col')
+  const list = on.closest('.mp-list')
+  const box = $('#mp-cols')
+  // By their rectangles (a row is positioned: offsetTop would count from the row, not from the list).
+  const cr = col.getBoundingClientRect()
+  const br = box.getBoundingClientRect()
+  if (cr.left < br.left || cr.right > br.right) { box.scrollLeft += cr.left - br.left - (box.clientWidth - cr.width) / 2 }
+  const r = on.getBoundingClientRect()
+  const lr = list.getBoundingClientRect()
+  list.scrollTop += r.top - lr.top - (list.clientHeight - r.height) / 2
+}
+
+/**
+ * The arrows, Home/End and PageUp/PageDown move through the models; F marks a favorite; Alt+← → moves the
+ * model's column (the same as dragging its header).
+ */
+function pickerKeys(e) {
+  const a = e.target.closest && e.target.closest('.mp-pick')
+  if (!a) { return }
+  const col = a.closest('.mp-col')
+  const inCol = [...col.querySelectorAll('.mp-pick:not(:disabled)')]
+  const i = inCol.indexOf(a)
+  const go = b => { if (!b) { return } for (const x of $('#mp-cols').querySelectorAll('.mp-pick')) { x.tabIndex = -1 } b.tabIndex = 0; b.focus(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  // After a repaint, the same model again, in sight.
+  const refind = () => {
+    const b = [...$('#mp-cols').querySelectorAll('.mp-pick')].find(x => x.dataset.k === MP.focusKey)
+    if (b) { b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault()
+    const ids = [...$('#mp-cols').querySelectorAll('.mp-col')].map(c => c.dataset.id)
+    const j = ids.indexOf(col.dataset.id)
+    const k = j + (e.key === 'ArrowRight' ? 1 : -1)
+    if (j < 0 || k < 0 || k >= ids.length) { return }
+    ;[ids[j], ids[k]] = [ids[k], ids[j]]
+    MP.focusKey = a.dataset.k
+    savePicker({ order: mergeOrder(pickerColumns().map(c => c.pv.id), ids) })
+    renderPicker()
+    refind()
+    return
+  }
+  const cols = [...$('#mp-cols').querySelectorAll('.mp-col')].filter(c => c.querySelector('.mp-pick:not(:disabled)'))
+  const side = d => {
+    const c = cols[cols.indexOf(col) + d]
+    if (!c) { return null }
+    const list = [...c.querySelectorAll('.mp-pick:not(:disabled)')]
+    // The model at the same height in the other column (or the nearest one).
+    const y = a.getBoundingClientRect().top
+    return list.reduce((best, b) => (Math.abs(b.getBoundingClientRect().top - y) < Math.abs(best.getBoundingClientRect().top - y) ? b : best), list[0])
+  }
+  const page = Math.max(1, Math.floor(a.closest('.mp-list').clientHeight / Math.max(1, a.offsetHeight)) - 1)
+  const to = {
+    ArrowDown: () => inCol[Math.min(inCol.length - 1, i + 1)],
+    ArrowUp: () => (i <= 0 ? null : inCol[i - 1]),
+    ArrowRight: () => side(1),
+    ArrowLeft: () => side(-1),
+    Home: () => inCol[0],
+    End: () => inCol[inCol.length - 1],
+    PageDown: () => inCol[Math.min(inCol.length - 1, i + page)],
+    PageUp: () => inCol[Math.max(0, i - page)]
+  }[e.key]
+  if (to) {
+    e.preventDefault()
+    const b = to()
+    if (b) { go(b) } else if (e.key === 'ArrowUp') { $('#mp-search').focus() }
+    return
+  }
+  if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault()
+    // Holding the key down would add and take it away again and again (and write the settings each time).
+    if (e.repeat) { return }
+    const [provider, model] = a.dataset.k.split('\n')
+    MP.focusKey = a.dataset.k
+    // The row moves (to the favorites at the top, or back to its group): it's followed.
+    toggleFav(provider, model)
+    refind()
+  }
+}
+
+/**
+ * A group of radio buttons that behaves as one (the picker's filters, the themes): Tab reaches the chosen one
+ * only, and the arrows, Home and End choose another. `items` gives its buttons in order (they may be drawn anew
+ * when one is chosen); `choose` does what choosing one does (a click, unless the keys must do less).
+ */
+function radioKeys(box, items, choose = b => b.click()) {
+  box.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey) { return }
+    const all = items()
+    const i = all.indexOf(e.target.closest('[role="radio"]'))
+    if (i < 0) { return }
+    const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key]
+    if (to === undefined) { return }
+    e.preventDefault()
+    const n = (to + all.length) % all.length
+    // Home on the first one (or End on the last) chooses nothing new.
+    if (n === i) { return }
+    choose(all[n])
+    const again = items()[n]
+    if (again) { again.focus() }
+  })
+}
+
+function wireModelPicker() {
+  const dlg = $('#model-dialog')
+  const search = $('#mp-search')
+  let typing = 0
+  search.addEventListener('input', () => {
+    MP.q = search.value
+    MP.focusKey = ''
+    clearTimeout(typing)
+    // A short pause while typing fast: a repaint for each letter of a long name isn't needed.
+    typing = setTimeout(() => { for (const list of document.querySelectorAll('#mp-cols .mp-list')) { list.scrollTop = 0 } MP.scroll.clear(); renderPicker() }, 60)
+  })
+  search.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      const b = $('#mp-cols .mp-pick:not(:disabled)')
+      if (b) { b.focus() }
+    } else if (e.key === 'Enter') {
+      // Enter chooses the first model found (only with something searched).
+      e.preventDefault()
+      clearTimeout(typing)
+      MP.q = search.value
+      renderPicker()
+      const b = MP.q.trim() && $('#mp-cols .mp-pick:not(:disabled)')
+      if (b) { b.click() }
+    }
+  })
+  $('#mp-cols').addEventListener('keydown', pickerKeys)
+  // The model with the focus, however it got there (arrows, Tab, a click): a repaint keeps it as the Tab stop.
+  $('#mp-cols').addEventListener('focusin', e => { const b = e.target.closest && e.target.closest('.mp-pick'); if (b) { MP.focusKey = b.dataset.k } })
+  radioKeys($('#mp-filters'), () => [...$('#mp-filters').querySelectorAll('.mp-filter')])
+  dlg.addEventListener('keydown', e => {
+    // Ctrl+F anywhere in the window goes to the search.
+    if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); search.focus(); search.select(); return }
+    // Writing with the focus on a model, a filter or a chip goes to the search too (the letter with it).
+    if (!e.defaultPrevented && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && !e.target.closest('input, textarea')) { search.focus() }
+  })
+  $('#mp-close').addEventListener('click', () => dlg.close())
+  $('#mp-refresh').addEventListener('click', refreshPicker)
+  $('#mp-default').addEventListener('click', () => pickModel(null))
+  $('#mp-hidden').addEventListener('click', () => { MP.showHidden = !MP.showHidden; renderPicker() })
+  // A click on the dark backdrop closes it (a click inside, on an empty spot, doesn't).
+  dlg.addEventListener('pointerdown', e => { dlg.dataset.down = e.target === dlg ? '1' : '' })
+  dlg.addEventListener('click', e => { if (e.target === dlg && dlg.dataset.down === '1') { dlg.close() } })
+  dlg.addEventListener('close', () => {
+    MP.seq++; MP.refreshing = false; MP.loading = false
+    // Back to the model's button, unless something took the focus meanwhile (a new chat's box, when the
+    // window closed because the chat behind it changed).
+    const a = document.activeElement
+    if (!a || a === document.body || dlg.contains(a)) { $('#model-pill').focus({ preventScroll: true }) }
+  })
+  // The columns can be dragged by their header into another order (the hidden ones keep their place). While
+  // one is being dragged there's no repaint (the quotas may arrive meanwhile): it's done on dropping it.
+  sortable($('#mp-cols'), {
+    items: '.mp-col', handle: '.mp-col-head', horizontal: true,
+    onStart: () => { MP.dragging = true },
+    done: ids => {
+      MP.dragging = false
+      savePicker({ order: mergeOrder(pickerColumns().map(c => c.pv.id), ids) })
+      renderPicker()
+    }
+  })
 }
 
 // ── Events from the main process ─────────────────────────────────────────────────────────────
@@ -1977,8 +2559,8 @@ async function start() {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); onSendClick() }
   })
   $('#send').addEventListener('click', onSendClick)
-  $('#model-pill').addEventListener('click', openModelMenu)
-  document.addEventListener('click', e => { const m = $('#model-menu'); if (!m.hidden && !m.contains(e.target) && e.target !== $('#model-pill')) { m.hidden = true } })
+  $('#model-pill').addEventListener('click', openModelPicker)
+  wireModelPicker()
   for (const c of document.querySelectorAll('.suggestions .chip')) {
     c.addEventListener('click', () => { input.value = c.textContent.replace(/…$/, ' '); autoGrow(); updateComposer(); input.focus(); input.setSelectionRange(input.value.length, input.value.length) })
   }
@@ -1987,7 +2569,6 @@ async function start() {
   document.addEventListener('keydown', e => {
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newChatView() }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); openSettings() }
-    if (e.key === 'Escape') { $('#model-menu').hidden = true }
   })
   const petEl = $('#pet')
   petEl.addEventListener('click', () => pet.flash('waving', 2))
@@ -2434,7 +3015,6 @@ function panelChatCard() {
 }
 
 /** The model the new chat will use, as the button below says it. */
-const newChatModel = () => ($('#model-pill') ? $('#model-pill').textContent.replace(tr('Model: {0}', ''), '') : '') || '—'
 
 function panelNowCard() {
   const now = hermesNow()
@@ -2674,6 +3254,8 @@ async function loadQuotas(conn, fresh = false, every = 60000) {
     if (gen === Q.gen[conn]) { Q.at[conn] = Date.now() }
     Q.loading[conn] = false
     schedulePanel()
+    // The model picker shows each provider's quota (and Openference's free models).
+    if (MP.conn === conn && $('#model-dialog').open) { renderPicker() }
     // Someone asked to read again meanwhile (↻ or right after installing): it's read again.
     if (Q.again[conn]) { Q.again[conn] = false; loadQuotas(conn, true) }
   }
@@ -3102,7 +3684,11 @@ function quotaBlock(p, conn = S.active) {
  * A quota in the simple view: its name, the bar and how much of its total has been used. The rest is in its help
  * text; a shorter limit about to stop it, below.
  */
-function quotaRow(p, conn = S.active) {
+/**
+ * A quota in brief: how much of its total has been used (t.pct, or t.text without a total), its help text, whether
+ * it's nearly spent and, if a shorter limit is about to stop it, that limit. For the simple view and the model picker.
+ */
+function quotaBrief(p, conn = S.active) {
   const now = Date.now()
   const t = quotaTotal(p, (name, value, epoch) => observedUse(peakKey(p, conn) + name, value, epoch), now)
   const key = keyState(p.account, now)
@@ -3110,13 +3696,18 @@ function quotaRow(p, conn = S.active) {
   const tip = [quotaName(p) + (key ? ` (${key.text})` : ''),
     ...info.rows.filter(r => !r.list).map(r => (r.metric ? `${r.metric.label}: ${r.metric.value}${r.metric.note ? ' · ' + r.metric.note : ''}` : r.line))].join('\n')
   const value = t.pct === null ? t.text : pctShort(t.pct)
-  const bar = t.pct === null ? null : quotaBar(t.pct)
   const hot = t.warn || (t.pct !== null && t.pct >= NEARLY)
   const limit = t.tight && ({ key: tr('Key limit'), weekly: tr('Week'), 'weekly-tokens': tr('Week (tokens)'), monthly: tr('Month') }[t.tight.id] || `${t.tight.hours || 5} h`)
   const left = t.tight && t.tight.at ? t.tight.at - now : 0
   const back = left <= 0 ? '' : left < 24 * 3600e3 ? tr('resets in {0}', span(left)) : tr('resets {0}', dayAhead(t.tight.at, now))
-  const tight = t.tight && tr('{0} at {1}', limit, pctShort(t.tight.pct)) + (back ? ' · ' + back : '')
-  const off = key && (p.account.resting || p.account.active === false)
+  const tight = t.tight ? tr('{0} at {1}', limit, pctShort(t.tight.pct)) + (back ? ' · ' + back : '') : ''
+  const off = Boolean(key && (p.account.resting || p.account.active === false))
+  return { t, key, tip, value, hot, tight, off }
+}
+
+function quotaRow(p, conn = S.active) {
+  const { t, key, tip, value, hot, tight, off } = quotaBrief(p, conn)
+  const bar = t.pct === null ? null : quotaBar(t.pct)
   return el('div', { class: 'qs-row' + (off ? ' off' : ''), title: tip },
     el('span', { class: 'n' }, key ? el('i', { class: 'qs-key ' + (off ? key.cls : 'on') }) : null, quotaName(p)),
     bar, el('b', { class: (hot ? 'warn' : '') + (bar ? '' : ' wide'), text: value }),
@@ -3480,11 +4071,7 @@ function simpleNowCard() {
   const e = currentEffort()
   const effort = e.value ? effortName(e.value) : tr("Hermes's default")
   // The default's name alone, without saying that it's the default (its help text does).
-  const model = () => {
-    const opts = S.models[S.current.conn]
-    const m = S.modelChoice[S.current.conn] ? null : opts && opts.current.model ? opts.current : null
-    return m ? modelName(m.model) + (m.local ? '' : ' ☁') : newChatModel()
-  }
+  const model = () => newChatModel(true)
   return el('section', { class: 'sp-card' },
     simpleHead(tr('Now'), el('span', { class: 'sp-state' }, el('span', { class: 'dot ' + now.cls }), el('span', { text: now.text }))),
     el('div', { class: 'sp-facts' },
