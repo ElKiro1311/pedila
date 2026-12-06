@@ -147,6 +147,14 @@ export const demoApi = {
     return ok({ ok: true })
   },
   models: () => ok(DEMO_MODELS),
+  // What has been used of each model (the picker's "The ones you use most").
+  modelUsage: () => ok([
+    { model: 'qwen3-32b', input: 2900000, output: 410000, tasks: [] }, { model: 'glm-5.3', input: 1800000, output: 220000, tasks: [] },
+    { model: 'anthropic/claude-sonnet-5-5', input: 950000, output: 61000, tasks: [] }, { model: 'gemma-3-27b', input: 1150000, output: 64000, tasks: [] },
+    { model: 'openai/gpt-5.5', input: 540000, output: 60000, tasks: [] },
+    { model: 'kimi-k3', input: 420000, output: 38000, tasks: [] }, { model: 'deepseek/deepseek-v4.1-flash:free', input: 260000, output: 21000, tasks: [] },
+    { model: 'qwen3.8-coder', input: 90000, output: 12000, tasks: [] }
+  ]),
   login: () => ok({ ok: false, error: "There's no signing in in the demo." }),
   logout: () => ok(true),
   retry: () => ok(true),

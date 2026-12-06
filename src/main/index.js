@@ -620,6 +620,15 @@ function main() {
       return connOf(id).answer(key, value)
     })
     handle('hp:models', (id, refresh) => connOf(id).modelOptions(refresh === true))
+    // The tokens of each model in Hermes's statistics, for the picker's "The ones you use most": null if this
+    // Hermes doesn't give them (the picker then doesn't offer that order). An error if they didn't answer (a
+    // failure, or the pause after one): the picker keeps that order for when they do.
+    handle('hp:model-usage', async id => {
+      const c = connOf(id)
+      const models = await c.modelUsage()
+      if (!models && !(c.modelStats && c.modelStats.models === null)) { throw new Error("Hermes's statistics aren't answering for now") }
+      return models
+    })
     handle('hp:archived', id => connOf(id).archived())
     handle('hp:search', (id, q) => {
       if (typeof q !== 'string' || q.trim().length < 2) { return [] }

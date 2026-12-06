@@ -262,18 +262,22 @@
         <button id="mp-close" class="icon-btn mp-icon" type="button" aria-label="Close">✕</button>
       </header>
       <div class="mp-bar">
+        <button id="mp-organize" class="mp-organize" type="button" aria-controls="mp-side" aria-expanded="true" title="Show or hide the panel of order and filters"><span>Sort and filter</span><span id="mp-organize-n" class="mp-organize-n" hidden></span></button>
         <div id="mp-filters" class="mp-filters" role="radiogroup" aria-label="Which models to show"></div>
         <button id="mp-hidden" class="btn-ghost mp-hidden" type="button" hidden></button>
       </div>
       <div id="mp-quick" class="mp-quick" hidden></div>
       <div id="mp-msg" class="mp-msg" role="status" hidden></div>
-      <div id="mp-cols" class="mp-cols"></div>
+      <div class="mp-body">
+        <aside id="mp-side" class="mp-side" aria-label="Sort and filter"></aside>
+        <div id="mp-cols" class="mp-cols"></div>
+      </div>
       <footer class="mp-foot">
         <button id="mp-default" class="mp-default" type="button" title="Use the model this Hermes has as its default"></button>
         <span class="mp-legend" aria-hidden="true">
           <span class="cost-badge free">Free</span><span class="cost-badge local">Local</span><span class="cost-badge plan">Plan</span><span class="cost-badge paid">Paid</span>
         </span>
-        <span class="mp-keys muted small">↑ ↓ ← → move · Enter choose · F favorite · drag a header (or Alt+← →) to sort</span>
+        <span class="mp-keys muted small">↑ ↓ ← → move · Enter choose · F favorite · drag a header (or Alt+← →) to move a provider</span>
       </footer>
     </div>
   </dialog>

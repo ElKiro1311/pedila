@@ -64,6 +64,7 @@ Eso quiere ser esta app: las sandalias que llevan tus mensajes hasta Hermes, est
   - «Solo consultar»;
   - nivel de razonamiento;
   - selector de modelo en una ventana propia, con cada proveedor en una columna y cada modelo marcado como Gratis, Local, Plan o De pago: filtros, búsqueda, favoritos, tus modelos recientes, la cuota de cada proveedor y las columnas en el orden en que las arrastres (o las muevas con Alt+← →), todo usable con el teclado;
+  - en el selector, un panel para ordenar y filtrar: los modelos agrupados por familia (Qwen, Claude, GPT…, con quién hace cada una), ordenados como los da Hermes, por nombre o por los que más usas (según las estadísticas de Hermes), y filtrados por familia y por tipo (sin censura, para programar), cada opción con cuántos modelos mostraría;
   - frases rápidas con «/».
 - **Avisos:** avisos de Windows, un sonido propio al terminar, un punto en el icono de la barra de tareas y parpadeo si los avisos de Windows están apagados.
 - **Más:**

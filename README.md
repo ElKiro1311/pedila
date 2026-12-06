@@ -64,6 +64,7 @@ That is what this app wants to be: the sandals that carry your messages to Herme
   - "Read only";
   - reasoning level;
   - a model picker in a window of its own, with each provider in a column and every model marked Free, Local, Plan or Paid: filters, search, favorites, your recent models, each provider's quota, and the columns in the order you drag them to (or move them with Alt+← →), all of it usable with the keyboard;
+  - in the picker, a sort and filter panel: the models grouped by family (Qwen, Claude, GPT…, with who makes each one), sorted as Hermes lists them, by name or by the ones you use most (from Hermes's statistics), and filtered by family and by kind (uncensored, for coding), each choice with how many models it would show;
   - quick phrases with "/".
 - **Notifications:** Windows notifications, a sound of its own when it finishes, a dot on the taskbar icon, and flashing if Windows notifications are off.
 - **More:**

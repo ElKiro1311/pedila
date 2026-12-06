@@ -4,7 +4,7 @@ import { describeTool, groupSummary, failedText } from './tools.mjs'
 import { listGroups, chatGroup, normalizeCollapsed } from './groups.mjs'
 import { tr, setLang, getLang, locale, translateDom } from './i18n.mjs'
 import { keyState, pluginNotice, quotaTotal, usedOf, localUse, nextPeak, NEARLY } from './quotas.mjs'
-import { costOf, costLabel, costTitle, FILTERS, filterPasses, matcher, vendorGroups, shortName, orderProviders, filterCounts, modelKey, pushRecent, toggleFavorite } from './models.mjs'
+import { costOf, costLabel, costTitle, FILTERS, matcher, shortName, orderProviders, modelKey, pushRecent, toggleFavorite, familyOf, familyLabel, familyLab, stripOf, sortFamilies, TRAITS, traitLabel, traitTitle, traitsOf, modelPasses, facetCounts, sortModels, arrange, readOrganize } from './models.mjs'
 import { kfmt, setHour12, hhmm, full, clock, dayLabel, span, ago, tokensOf, modelName, tasksLine, usd, money, nextUtcReset, dayAhead, pct1, pctShort, trunc1 } from './fmt.mjs'
 
 const demo = new URLSearchParams(location.search).get('demo') === '1'
@@ -1283,12 +1283,21 @@ async function ensureModelDefault(conn) {
 }
 
 // ── The model picker: a window with every provider side by side ──────────────────────────────
-// Each provider is a column with its models below (a big catalog, grouped by vendor), and each model says what
-// it costs. Filters by cost, a search, favorites (★) and the last ones chosen; the columns can be dragged into
-// another order and hidden. With the keyboard: the arrows move through the models (← → between providers),
-// Enter chooses, F marks a favorite and Esc closes.
-const MP = { conn: 'local', sid: null, q: '', filter: 'all', showHidden: false, loading: false, refreshing: false, dragging: false, error: '', seq: 0, focusKey: '', scroll: new Map() }
+// Each provider is a column with its models below (grouped by family: Qwen, Claude, GPT…), and each model says
+// what it costs. Filters by cost, family and kind, three orders, a search, favorites (★) and the last ones
+// chosen; the columns can be dragged into another order and hidden. With the keyboard: the arrows move through
+// the models (← → between providers), Enter chooses, F marks a favorite and Esc closes.
+const MP = {
+  conn: 'local', sid: null, q: '', filter: 'all', showHidden: false, loading: false, refreshing: false, dragging: false, error: '', seq: 0, focusKey: '', scroll: new Map(),
+  // The panel of order and filters (kept in localStorage, as the cost filter): the order, grouped by family or
+  // not, the panel open or not, and the families and kinds chosen.
+  sort: 'hermes', group: true, panel: true, families: new Set(), traits: new Set(), famStop: '',
+  // The tokens used with each model, by its id (Hermes's statistics), and of which connection (null = not known);
+  // the connection whose statistics didn't answer the last time they were asked for.
+  usage: null, usageConn: '', usageFail: ''
+}
 const MP_FILTER_KEY = 'pedila.modelos.filtro'
+const MP_ORG_KEY = 'pedila.modelos.organizar'
 const MP_FILTERS = () => [['all', tr('All models')], ['free', tr('Free')], ['local', tr('On your network')], ['paid', tr('Paid')]]
 
 const pickerPrefs = (conn = MP.conn) => {
@@ -1310,24 +1319,97 @@ function savedFilter() {
   try { const f = localStorage.getItem(MP_FILTER_KEY); return Object.hasOwn(FILTERS, f) ? f : 'all' } catch { return 'all' }
 }
 
+/** The order and the filters of the panel, as they were left. */
+function loadOrganize() {
+  let raw = null
+  try { raw = JSON.parse(localStorage.getItem(MP_ORG_KEY) || 'null') } catch {}
+  const o = readOrganize(raw)
+  MP.sort = o.sort
+  MP.group = o.group
+  MP.panel = o.panel
+  MP.families = new Set(o.families)
+  MP.traits = new Set(o.traits)
+}
+
+function saveOrganize() {
+  try { localStorage.setItem(MP_ORG_KEY, JSON.stringify({ sort: MP.sort, group: MP.group, panel: MP.panel, families: [...MP.families], traits: [...MP.traits] })) } catch {}
+}
+
+/** How many filters are on: the cost one, each family and each kind (for the panel's button). */
+const activeFilters = () => (MP.filter !== 'all' ? 1 : 0) + MP.families.size + MP.traits.size
+
+/** Takes every filter off (not the search, nor the order). */
+function clearFilters() {
+  MP.filter = 'all'
+  try { localStorage.setItem(MP_FILTER_KEY, 'all') } catch {}
+  MP.families.clear()
+  MP.traits.clear()
+  saveOrganize()
+  renderPicker()
+}
+
+/**
+ * The tokens used with each model, from Hermes's statistics (the last year, what "Your usage" shows), for "The
+ * ones you use most" and each model's help text. null if this Hermes doesn't have them. If they don't answer
+ * now (a failure, or the pause after one), nothing is known: that order stays chosen, the columns go as Hermes
+ * gives them meanwhile and the panel says why; they're asked for again when the window opens or that order is
+ * chosen.
+ */
+async function loadPickerUsage(conn) {
+  let list = null
+  try {
+    list = await call(api.modelUsage, conn)
+  } catch {
+    if (MP.conn === conn) { MP.usageFail = conn; if ($('#model-dialog').open) { renderPicker() } }
+    return
+  }
+  if (MP.conn !== conn) { return }
+  // Sorted by use, the columns went as Hermes gives them until now: with the order changed, the chosen model
+  // is somewhere else.
+  const reorder = pickerSort() === 'used' && !pickerUsage()
+  MP.usage = Array.isArray(list) ? new Map(list.filter(x => x && typeof x.model === 'string').map(x => [x.model, (Number(x.input) || 0) + (Number(x.output) || 0)])) : null
+  MP.usageConn = conn
+  MP.usageFail = ''
+  if (!$('#model-dialog').open) { return }
+  renderPicker()
+  if (reorder && pickerUsage()) {
+    // The model with the focus, in sight; without one, the chosen model in the middle of its column again.
+    const a = document.activeElement
+    const pick = a && a.closest && a.closest('#mp-cols .mp-pick')
+    if (pick) {
+      pick.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    } else {
+      for (const list of document.querySelectorAll('#mp-cols .mp-list')) { list.scrollTop = 0 }
+      scrollToCurrent()
+    }
+  }
+}
+
 async function openModelPicker() {
   const dlg = $('#model-dialog')
   MP.conn = S.current.conn
   MP.sid = S.current.sid
   MP.q = ''
   MP.filter = savedFilter()
+  loadOrganize()
   MP.showHidden = false
   MP.error = ''
   MP.focusKey = ''
+  MP.famStop = ''
   MP.scroll.clear()
+  // Another connection's usage isn't this one's (it's asked for again below, and so is one that didn't answer).
+  if (MP.usageConn !== MP.conn) { MP.usage = null; MP.usageConn = '' }
+  MP.usageFail = ''
   $('#mp-search').value = ''
   MP.loading = !S.models[MP.conn]
   renderPicker()
   if (!dlg.open) { dlg.showModal() }
   $('#mp-search').focus()
   scrollToCurrent()
-  // Each provider's quota, if Pedila's plugin is in that Hermes (once a minute at most).
+  // Each provider's quota, if Pedila's plugin is in that Hermes (once a minute at most), and what you've used
+  // each model (the main process keeps it 5 minutes).
   loadQuotas(MP.conn)
+  loadPickerUsage(MP.conn)
   const seq = ++MP.seq
   try {
     const opts = await call(api.models, MP.conn)
@@ -1478,10 +1560,20 @@ function pickerColumns() {
  */
 function keepPickerPlace() {
   for (const list of document.querySelectorAll('#mp-cols .mp-list')) { MP.scroll.set(list.dataset.id, list.scrollTop) }
+  MP.scroll.set('\nside', $('#mp-side').scrollTop)
   const a = document.activeElement
   if (!a || !a.closest || !a.closest('#model-dialog')) { return null }
   if (a.closest('#mp-cols') && a.dataset.k) { MP.focusKey = a.dataset.k; return null }
   const all = sel => [...document.querySelectorAll(sel)]
+  // A control of the panel of order and filters, by its key (an order, a family, a kind…). If it's gone or
+  // can't take the focus any more ("Every family" with none chosen, a family without models taken off, "Clear
+  // the filters" with nothing left to clear), its neighbor: the families' Tab stop for a family, the order
+  // chosen for the rest.
+  if (a.closest('#mp-side') && a.dataset.key) {
+    const key = a.dataset.key
+    return () => all('#mp-side [data-key]').find(x => x.dataset.key === key && !x.disabled) ||
+      (key.startsWith('fam') ? $('#mp-side .mp-fams input[tabindex="0"]') : null) || $('#mp-side input[name="mp-sort"]:checked')
+  }
   if (a.classList.contains('mp-filter')) { const f = a.dataset.f; return () => all('#mp-filters .mp-filter').find(b => b.dataset.f === f) }
   if (a.classList.contains('mp-chip')) { const k = a.dataset.k; return () => all('#mp-quick .mp-chip').find(c => c.dataset.k === k) }
   if (a.classList.contains('mp-hide')) {
@@ -1514,9 +1606,14 @@ function renderPicker() {
   const defaultK = cur ? modelKey(cur.pv.id, cur.m.id) : ''
   const favs = new Set(prefs.favorites.map(x => modelKey(x.provider, x.model)))
 
-  // The filters, each with how many models it shows (the search counts too, and the hidden providers while
-  // they're shown; nothing while the list is loading). A group of radio buttons: one Tab stop, the arrows choose.
-  const counts = filterCounts(cols.filter(c => !c.hidden || MP.showHidden).map(c => ({ ...c.pv, models: match ? c.pv.models.filter(m => match(c.pv, m)) : c.pv.models })))
+  // What's shown (the cost filter, the families, the kinds and the search), and how many models each choice
+  // would show with the rest as they are (the hidden providers count while they're shown; nothing while the
+  // list is loading).
+  const f = { filter: MP.filter, families: MP.families, traits: MP.traits, match }
+  const facets = facetCounts(cols.filter(c => !c.hidden || MP.showHidden).map(c => c.pv), f)
+  const counts = facets.cost
+  renderPickerSide(facets, Boolean(opts))
+  // The cost filters: a group of radio buttons (one Tab stop, the arrows choose).
   $('#mp-filters').replaceChildren(...MP_FILTERS().map(([id, name]) => el('button', {
     class: 'mp-filter ' + id + (MP.filter === id ? ' active' : ''), role: 'radio', 'aria-checked': String(MP.filter === id), 'data-f': id,
     tabindex: MP.filter === id ? '0' : '-1',
@@ -1572,15 +1669,21 @@ function renderPicker() {
     let shown = 0
     for (const { pv, hidden } of cols) {
       if (hidden && !MP.showHidden) { continue }
-      const col = pickerColumn(pv, hidden, { match, pickedK, defaultK, favs })
+      const col = pickerColumn(pv, hidden, { f, pickedK, defaultK, favs })
       if (col) { parts.push(col); shown++ }
     }
     if (!shown) {
-      parts.push(el('div', { class: 'mp-empty' }, el('span', { text: match ? tr('No model matches “{0}”.', MP.q.trim()) : tr('No model of this kind.') }),
-        MP.filter !== 'all' ? el('button', { class: 'btn-ghost', text: tr('See all the models'), onclick: () => { MP.filter = 'all'; try { localStorage.setItem(MP_FILTER_KEY, 'all') } catch {} renderPicker() } }) : null))
+      const filtered = activeFilters() > 0
+      // Every provider hidden: that's why there's nothing (whatever the filters), and how to see them again.
+      const allHidden = cols.length > 0 && cols.every(c => c.hidden)
+      parts.push(el('div', { class: 'mp-empty' },
+        el('span', { text: allHidden ? tr('Every provider is hidden.') : match ? tr('No model matches “{0}”.', MP.q.trim()) : filtered ? tr('No model with these filters.') : tr('No models yet.') }),
+        allHidden ? el('button', { class: 'btn-ghost', text: tr('Hidden providers ({0})', cols.length), onclick: () => { MP.showHidden = true; renderPicker() } })
+          : filtered ? el('button', { class: 'btn-ghost', text: tr('Clear the filters'), onclick: clearFilters }) : null))
     }
   }
   box.replaceChildren(...parts)
+  $('#mp-side').scrollTop = MP.scroll.get('\nside') || 0
   // With what was already known on screen, a failed reading goes as a notice above the columns.
   const msg = $('#mp-msg')
   msg.hidden = !(MP.error && opts)
@@ -1615,25 +1718,124 @@ function renderPicker() {
   if (!dlg.contains(document.activeElement)) { $('#mp-search').focus({ preventScroll: true }) }
 }
 
+/** What you've used of each model, if it's known for this connection and there's something (null if not). */
+function pickerUsage() {
+  return MP.usageConn === MP.conn && MP.usage && MP.usage.size ? MP.usage : null
+}
+
+/**
+ * The order the columns go in: the one chosen, except "The ones you use most" when this Hermes is known to have
+ * no record of your use (then as Hermes gives them; the choice is kept for when it has one).
+ */
+const pickerSort = () => (MP.sort === 'used' && MP.usageConn === MP.conn && !pickerUsage() ? 'hermes' : MP.sort)
+
+/**
+ * The panel of order and filters, at the left of the columns: the order and the groups by family, then the
+ * kinds and the families, each with how many models it would show (`facets`, with the rest of the filters as
+ * they are). Native radio buttons and check boxes: the keyboard and screen readers already know them. `ready`:
+ * the list of models has arrived (until then, only the order).
+ */
+function renderPickerSide(facets, ready) {
+  const side = $('#mp-side')
+  const toggle = $('#mp-organize')
+  const on = MP.families.size + MP.traits.size
+  toggle.setAttribute('aria-expanded', String(MP.panel))
+  toggle.classList.toggle('active', MP.panel)
+  if (on) { toggle.setAttribute('aria-label', tr('Sort and filter · filters on: {0}', on)) } else { toggle.removeAttribute('aria-label') }
+  const badge = $('#mp-organize-n')
+  badge.hidden = !on
+  badge.textContent = on ? String(on) : ''
+  side.hidden = !MP.panel
+  if (!MP.panel) { side.replaceChildren(); return }
+  const known = MP.usageConn === MP.conn
+  const usable = Boolean(pickerUsage())
+  const sort = pickerSort()
+  // Why "The ones you use most" doesn't sort now, in sight under it (a disabled choice can't take the focus,
+  // and a tooltip is only for the mouse): this Hermes has no record of your use, or its statistics don't answer.
+  const usedNote = known && !usable ? tr('This Hermes has no record of your use yet')
+    : sort === 'used' && MP.usageFail === MP.conn ? tr("Hermes's statistics aren't answering: for now, as Hermes lists them") : ''
+  // A choice: its box, its name and, for a filter, how many models it would show. Its help text goes on the box
+  // too: a screen reader reads it there, not on the label.
+  const opt = (type, name, key, text, { checked = false, disabled = false, count = null, title = null, describedby = null, onchange }) =>
+    el('label', { class: 'mp-opt' + (disabled ? ' off' : ''), title },
+      el('input', { type, name, 'data-key': key, checked, disabled, title, 'aria-describedby': describedby, onchange }),
+      el('span', { class: 'mp-opt-t', text }),
+      count === null ? null : el('span', { class: 'mp-opt-n', text: String(count) }))
+  const section = (id, title, kids, { role = 'group', extra = null } = {}) => el('div', { class: 'mp-sec', role, 'aria-labelledby': id },
+    el('div', { class: 'mp-sec-h' }, el('span', { id, text: title }), extra), ...kids)
+  const save = () => { saveOrganize(); renderPicker() }
+  const flip = (set, key) => { if (set.has(key)) { set.delete(key) } else { set.add(key) } save() }
+  const parts = []
+  // Always in its place, greyed out with no filter on: appearing and going away, it would move the whole panel
+  // under the pointer.
+  parts.push(el('button', { class: 'btn-ghost mp-side-clear', type: 'button', 'data-key': 'clear', text: tr('Clear the filters'), disabled: !activeFilters(), onclick: clearFilters }))
+  parts.push(section('mp-sort-h', tr('Sort by'), [
+    opt('radio', 'mp-sort', 'sort:hermes', tr('As Hermes lists them'), { checked: sort === 'hermes', onchange: () => { MP.sort = 'hermes'; save() } }),
+    opt('radio', 'mp-sort', 'sort:name', tr('Name (A–Z)'), { checked: sort === 'name', onchange: () => { MP.sort = 'name'; save() } }),
+    opt('radio', 'mp-sort', 'sort:used', tr('The ones you use most'), {
+      checked: sort === 'used', disabled: known && !usable, describedby: usedNote ? 'mp-used-note' : null,
+      title: known && !usable ? tr('This Hermes has no record of your use yet') : tr("By your tokens of the last year, in Hermes's statistics"),
+      // (What you've used isn't known yet, or didn't answer: it's asked for again.)
+      onchange: () => { MP.sort = 'used'; save(); if (MP.usageConn !== MP.conn) { loadPickerUsage(MP.conn) } }
+    }),
+    usedNote ? el('div', { class: 'mp-opt-note', id: 'mp-used-note', text: usedNote }) : null
+  ], { role: 'radiogroup' }))
+  parts.push(opt('checkbox', 'mp-group', 'group', tr('Group by family'), {
+    checked: MP.group, title: tr('In the providers with many models: Qwen, Claude, GPT… each under its own heading'),
+    onchange: e => { MP.group = e.target.checked; save() }
+  }))
+  if (ready) {
+    parts.push(section('mp-kind-h', tr('Kind'), TRAITS.map(k => opt('checkbox', 'mp-kind', 'kind:' + k, traitLabel(k), {
+      checked: MP.traits.has(k), count: facets.traits[k], title: traitTitle(k), onchange: () => flip(MP.traits, k)
+    }))))
+    // The families with some model to show, and the ones chosen even if they have none now (to take them off).
+    const fams = sortFamilies(new Set([...facets.families.keys(), ...MP.families]))
+    const famSec = section('mp-fam-h', tr('Family'), fams.map(k => opt('checkbox', 'mp-fam', 'fam:' + k, familyLabel(k), {
+      checked: MP.families.has(k), count: facets.families.get(k) || 0,
+      title: k === 'other' ? tr("Models whose family Pedila can't tell by their name") : familyLab(k) ? tr('Made by {0}', familyLab(k)) : null,
+      onchange: () => flip(MP.families, k)
+    })), {
+      extra: MP.families.size ? el('button', { class: 'mp-sec-clear', type: 'button', 'data-key': 'fam-clear', text: tr('Every family'), onclick: () => { MP.families.clear(); save() } }) : null
+    })
+    famSec.classList.add('mp-fams')
+    parts.push(famSec)
+    // The families are a single Tab stop (there may be forty): the last one that had the focus, or the first
+    // one chosen, or the first one. The arrows go through the rest (see wireModelPicker).
+    const boxes = [...famSec.querySelectorAll('input')]
+    const stop = boxes.find(b => b.dataset.key === MP.famStop) || boxes.find(b => b.checked) || boxes[0]
+    for (const b of boxes) { b.tabIndex = b === stop ? 0 : -1 }
+  }
+  side.replaceChildren(...parts)
+}
+
 /** A provider's column: its name, where it is, its quota and its models (null if the filters leave none). */
-function pickerColumn(pv, hidden, { match, pickedK, defaultK, favs }) {
+function pickerColumn(pv, hidden, { f, pickedK, defaultK, favs }) {
   const groups = []
   const costs = new Map(pv.models.map(m => [m.id, costOf(pv, m)]))
-  const passes = m => filterPasses(MP.filter, costs.get(m.id)) && (!match || match(pv, m, costs.get(m.id)))
-  const visible = pv.models.filter(passes)
+  const visible = pv.models.filter(m => modelPasses(pv, m, f, costs.get(m.id)))
   if (!visible.length && !(hidden && MP.showHidden)) { return null }
-  // The favorites of this provider first, then the rest grouped by vendor (a big catalog). Each group goes in
-  // a box of its own, so that its heading stays on top only while its models are in sight.
-  const group = (cls, heading, models, vendor) => el('div', { class: 'mp-group' + cls },
-    heading ? el('div', { class: 'mp-vendor' + cls, text: heading }) : null,
-    ...models.map(m => pickerRow(pv, m, vendor, { pickedK, defaultK, favs, cost: costs.get(m.id) })))
+  const usage = pickerUsage()
+  const sort = pickerSort()
+  // The favorites of this provider first, then the rest grouped by family (enough of them), all in the order
+  // chosen. Each group goes in a box of its own, so that its heading stays on top only while its models are in
+  // sight. A family's heading says who makes it and how many models it has here; inside it, a model's vendor
+  // ("anthropic/") doesn't go in front of its name.
+  const group = (cls, heading, models, key) => {
+    const lab = key ? familyLab(key) : ''
+    return el('div', { class: 'mp-group' + cls },
+      heading ? el('div', { class: 'mp-vendor' + cls, title: lab ? tr('Made by {0}', lab) : null },
+        el('span', { class: 'mp-vendor-t', text: heading }),
+        lab ? el('span', { class: 'mp-vendor-lab', text: lab }) : null,
+        el('span', { class: 'mp-vendor-n', text: String(models.length) })) : null,
+      ...models.map(m => pickerRow(pv, m, key ? stripOf(m, key) : '', { pickedK, defaultK, favs, cost: costs.get(m.id), usage, sort })))
+  }
   const fav = visible.filter(m => favs.has(modelKey(pv.id, m.id)))
-  if (fav.length) { groups.push(group(' fav', tr('★ Favorites'), fav, '')) }
+  if (fav.length) { groups.push(group(' fav', tr('★ Favorites'), sortModels(fav, sort, { usage }), '')) }
   const rest = visible.filter(m => !favs.has(modelKey(pv.id, m.id)))
   // (None left, no group: neither an empty heading nor a column that hides "No model here…".)
-  for (const g of rest.length ? vendorGroups(rest, match || MP.filter !== 'all' ? 30 : 15) : []) {
+  for (const g of rest.length ? arrange(rest, { sort, group: MP.group, usage }) : []) {
     // After the favorites, the rest under a heading of their own (otherwise they'd look like more favorites).
-    groups.push(group('', g.vendor || (fav.length ? tr('Other models') : ''), g.models, g.vendor))
+    groups.push(group('', g.key ? familyLabel(g.key) : fav.length ? tr('Other models') : '', g.models, g.key))
   }
   const q = providerQuota(pv)
   const place = pv.local ? tr('On your network') : tr('In the cloud')
@@ -1672,27 +1874,38 @@ function pickerColumn(pv, hidden, { match, pickedK, defaultK, favs }) {
       ...(groups.length ? groups : [el('div', { class: 'mp-none', text: tr('No model here with these filters.') })])))
 }
 
-function pickerRow(pv, m, vendor, { pickedK, defaultK, favs, cost }) {
+function pickerRow(pv, m, vendor, { pickedK, defaultK, favs, cost, usage, sort }) {
   const k = modelKey(pv.id, m.id)
   const fav = favs.has(k)
   const on = k === pickedK
   const isDefault = k === defaultK
   const until = pv.freeUntil && pv.freeUntil.get(m.id)
+  // Hermes's statistics count by model, whatever the provider.
+  const used = usage ? usage.get(m.id) || 0 : 0
   // Hermes gives the prices per million tokens ("$0.30"), or "free" for one that costs nothing.
   const price = v => (!v ? '?' : v === 'free' ? '$0' : v)
+  const fam = familyOf(m)
+  const lab = familyLab(fam)
   const extra = [
     m.price ? tr('{0} per million tokens read · {1} written', price(m.price.input), price(m.price.output)) : '',
     until ? tr('Free until {0}', lastDay(until)) : '',
     m.limitedUntil ? (m.limitedUntil === '?' ? tr('Rate-limited for now') : tr('Rate-limited until {0}', clock(Date.parse(m.limitedUntil)))) : '',
     m.locked ? tr("Your plan doesn't include it") : '',
-    isDefault ? tr("Hermes's default model") : ''
+    isDefault ? tr("Hermes's default model") : '',
+    fam === 'other' ? '' : lab ? tr('Family: {0} ({1})', familyLabel(fam), lab) : tr('Family: {0}', familyLabel(fam)),
+    ...[...traitsOf(m)].map(traitLabel),
+    used ? tr('Your use of this model: {0} tokens in the last year', kfmt(used)) : ''
   ].filter(Boolean)
   const pick = el('button', {
     class: 'mp-pick' + (on ? ' on' : ''), type: 'button', 'aria-current': on ? 'true' : null, 'data-k': k,
     disabled: m.locked, title: [m.id, costTitle(cost), ...extra].join('\n'),
     onclick: () => pickModel({ model: m.id, provider: pv.id, local: pv.local })
   },
-  el('span', { class: 'mp-name', text: shortName(m, vendor) }),
+  // Sorted by use, how much of it (what puts it where it is), under its name: beside it, with the "default" tag
+  // and the cost, it would leave the name no room.
+  sort === 'used' && used
+    ? el('span', { class: 'mp-name-box' }, el('span', { class: 'mp-name', text: shortName(m, vendor) }), el('span', { class: 'mp-use', text: tr('{0} tokens', kfmt(used)) }))
+    : el('span', { class: 'mp-name', text: shortName(m, vendor) }),
   isDefault ? el('span', { class: 'mp-tag', text: tr('default') }) : null,
   m.limitedUntil ? el('span', { class: 'mp-tag warn', text: '⏳' }) : null,
   el('span', { class: 'cost-badge ' + cost, text: costLabel(cost) }))
@@ -1849,13 +2062,36 @@ function wireModelPicker() {
   dlg.addEventListener('keydown', e => {
     // Ctrl+F anywhere in the window goes to the search.
     if (e.ctrlKey && e.key.toLowerCase() === 'f') { e.preventDefault(); search.focus(); search.select(); return }
-    // Writing with the focus on a model, a filter or a chip goes to the search too (the letter with it).
-    if (!e.defaultPrevented && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && !e.target.closest('input, textarea')) { search.focus() }
+    // Writing with the focus on a model, a filter, a chip or a box of the panel goes to the search too (the
+    // letter with it).
+    if (!e.defaultPrevented && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && !e.target.closest('textarea, input:not([type="checkbox"]):not([type="radio"])')) { search.focus() }
   })
   $('#mp-close').addEventListener('click', () => dlg.close())
   $('#mp-refresh').addEventListener('click', refreshPicker)
   $('#mp-default').addEventListener('click', () => pickModel(null))
   $('#mp-hidden').addEventListener('click', () => { MP.showHidden = !MP.showHidden; renderPicker() })
+  // The panel of order and filters, open or closed (it's remembered).
+  $('#mp-organize').addEventListener('click', () => { MP.panel = !MP.panel; saveOrganize(); renderPicker() })
+  // Its families: ↑ ↓, Home and End go from one to another (Space marks it, as any box); the one with the
+  // focus is the Tab stop, however it got there.
+  const side = $('#mp-side')
+  const famBoxes = () => [...side.querySelectorAll('.mp-fams input')]
+  side.addEventListener('keydown', e => {
+    const box = e.target.closest && e.target.closest('.mp-fams input')
+    if (!box || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) { return }
+    const all = famBoxes()
+    const i = all.indexOf(box)
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key]
+    if (to === undefined) { return }
+    e.preventDefault()
+    if (to >= 0 && to < all.length && to !== i) { all[to].focus() }
+  })
+  side.addEventListener('focusin', e => {
+    const box = e.target.closest && e.target.closest('.mp-fams input')
+    if (!box) { return }
+    MP.famStop = box.dataset.key
+    for (const b of famBoxes()) { b.tabIndex = b === box ? 0 : -1 }
+  })
   // A click on the dark backdrop closes it (a click inside, on an empty spot, doesn't).
   dlg.addEventListener('pointerdown', e => { dlg.dataset.down = e.target === dlg ? '1' : '' })
   dlg.addEventListener('click', e => { if (e.target === dlg && dlg.dataset.down === '1') { dlg.close() } })
