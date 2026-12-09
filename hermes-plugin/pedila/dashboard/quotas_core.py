@@ -14,6 +14,8 @@ What it gives of each paid API with a key:
 - OrcaRouter: the same, at the same addresses as OpenRouter's under ``/api/v1`` (its API copies OpenRouter's).
 - APInex: the USD wallet (``/v1/balance``: balance, reservations, requests per minute, what the key spent) and the
   daily free tokens or the subscription's (``/v1/subscription``: limit, used, left, reset or expiry).
+- Command Code: what is left of the month's credits and the extra balance (``/alpha/billing/credits``), the 5-hour and
+  weekly windows, and the plan (``/alpha/billing/subscriptions``) that gives the month's total and when it renews.
 - Venice: USD, DIEM and included-credit balances, plan, next DIEM reset and limits per model
   (``/api_keys/rate_limits``, an inference key is enough).
 - OpenCode Go: what has been used of the 5-hour, weekly and monthly windows and when they reset. Its API
@@ -52,10 +54,10 @@ from urllib.parse import urlparse
 
 log = logging.getLogger("hermes_dashboard_plugin_pedila")
 
-PLUGIN_VERSION = "1.8.0"
+PLUGIN_VERSION = "1.9.0"
 NAMES = {"openrouter": "OpenRouter", "venice": "Venice", "opencode-go": "OpenCode Go", "opencode-zen": "OpenCode Zen",
-         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex"}
-ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex"]
+         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code"}
+ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode"]
 # The longest one reading takes, with all its queries (the ones left come out as "took too long"): Pedila waits 30 s.
 BUILD_BUDGET_SECONDS = 20
 REQUEST_SECONDS = 10
@@ -147,6 +149,8 @@ def kind_of(base_url: str) -> Optional[str]:
         return "orcarouter"
     if host == "apinex.bond" or host.endswith(".apinex.bond"):
         return "apinex"
+    if host == "commandcode.ai" or host.endswith(".commandcode.ai"):
+        return "commandcode"
     return None
 
 
@@ -680,6 +684,74 @@ def fetch_apinex(client, e: dict) -> dict:
     return out
 
 
+# ── Command Code ────────────────────────────────────────────────────────────────────────────────
+
+# Its plans: id -> (name, USD of credits per month).
+COMMANDCODE_PLANS = {
+    "individual-go": ("Go", 10.0), "individual-go-v1": ("Go", 10.0), "individual-goat": ("GOAT", 70.0),
+    "individual-pro": ("Pro", 30.0), "individual-pro-v1": ("Pro", 80.0), "individual-max": ("Max", 150.0),
+    "individual-ultra": ("Ultra", 300.0),
+}
+
+
+def _commandcode_window(w: Any, wid: str, hours: Optional[int]) -> Optional[dict]:
+    """One of its USD windows (``used`` of ``cap``; ``resetAt`` in ms, 0 while the window hasn't started)."""
+    w = _dict(w)
+    cap, used = _num(w.get("cap")), _num(w.get("used"))
+    if cap is None or cap <= 0:
+        return None
+    used = max(0.0, used or 0.0)
+    pct = 100.0 if w.get("exceeded") is True else max(0.0, min(100.0, used / cap * 100))
+    return {"id": wid, "percent": pct, "resets_at": _iso_at(_epoch(w.get("resetAt"))), "hours": hours,
+            "used": used, "limit": cap, "unit": "usd"}
+
+
+def fetch_commandcode(client, e: dict) -> dict:
+    u = urlparse(e["base"])
+    base = f"{u.scheme}://{u.netloc}/alpha/billing"  # (these go at the root of the host, not under /provider/v1)
+    body = _get(client, f"{base}/credits", e["key"])
+    cr = _dict(body.get("credits"))
+    left = _num(cr.get("monthlyCredits"))
+    if left is None:
+        raise _Fail("unreadable answer from the provider")
+    left = max(0.0, left)
+    extra = max(0.0, _num(cr.get("purchasedCredits")) or 0.0) + max(0.0, _num(cr.get("freeCredits")) or 0.0)
+    granted = _num(cr.get("monthlyCreditsGranted"))
+    # The plan gives the month's total and when it renews; without it (or if it can't be read) the credits are enough.
+    plan_id = plan_name = None
+    renews = None
+    try:
+        sub = _dict(_get(client, f"{base}/subscriptions", e["key"]).get("data"))
+    except _Fail:
+        sub = {}
+    if sub and sub.get("status") in (None, "active", "trialing", "past_due"):
+        pid = sub.get("planId")
+        plan_id = pid.strip()[:40] if isinstance(pid, str) and pid.strip() else None
+        renews = _iso(sub.get("currentPeriodEnd"))
+    known = COMMANDCODE_PLANS.get(plan_id or "")
+    if known:
+        plan_name = known[0]
+    elif plan_id:
+        plan_name = plan_id.removeprefix("individual-")[:30]
+    if known:
+        total = max(known[1], granted or 0.0, left)
+    elif granted is not None and granted > 0:
+        total = max(granted, left)
+    else:
+        total = None  # (a plan that isn't known and no total given: only what is left can be said)
+    windows = []
+    wl = {**_dict(cr.get("windowLimits")), **_dict(body.get("windowLimits"))}
+    for key, wid, hours in (("fiveHour", "rolling", 5), ("weekly", "weekly", None)):
+        w = _commandcode_window(wl.get(key), wid, hours)
+        if w:
+            windows.append(w)
+    if total and total > 0:
+        used = max(0.0, total - left)
+        windows.append({"id": "monthly", "percent": max(0.0, min(100.0, used / total * 100)), "resets_at": renews, "hours": None,
+                        "used": used, "limit": total, "unit": "usd"})
+    return {"plan": plan_id, "plan_name": plan_name, "left": left, "total": total, "extra": extra, "windows": windows}
+
+
 # ── OpenCode Go: public catalog of models (price per million tokens and monthly limit) ─────────────
 
 def norm_model(name: Any) -> str:
@@ -1022,7 +1094,7 @@ def go_decimals(accounts: list[dict], rows: list[dict], catalog: Optional[dict],
 
 FETCHERS = {"openrouter": fetch_openrouter, "venice": fetch_venice, "opencode-go": fetch_opencode_go,
             "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter,
-            "apinex": fetch_apinex}
+            "apinex": fetch_apinex, "commandcode": fetch_commandcode}
 
 
 # ── What Hermes spent, from its own records ─────────────────────────────────────────────────────

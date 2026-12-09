@@ -347,6 +347,10 @@ test("picker: a plan is a subscription, never a pay-as-you-go API with a spendin
   assert.equal(or.plan, false)
   assert.deepEqual(or.models.map(m => costOf(or, m)), ['paid', 'free'])
   assert.deepEqual(or.usage, [{ label: 'API key quota', used: 12.5, resetsAt: null }])
+  // Command Code is sold as a subscription (its credits renew every month): its models spend the plan, with or without windows.
+  const cc = modelProvider({ slug: 'commandcode', name: 'Command Code', api_url: 'https://api.commandcode.ai/provider/v1', models: ['glm-5.3'] })
+  assert.equal(cc.plan, true)
+  assert.equal(costOf(cc, cc.models[0]), 'plan')
   // A subscription without a paid kind of its own (Codex, a Nous plan) is a plan by its windows.
   const codex = modelProvider({ slug: 'openai-codex', name: 'Codex', models: ['gpt-5.6'], usage: { windows: [{ label: 'Week', used_percent: 40 }] } })
   assert.equal(codex.plan, true)

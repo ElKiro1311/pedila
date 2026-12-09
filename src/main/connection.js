@@ -29,12 +29,12 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 // The Hermes plugin that reads the quotas (the hermes-plugin/pedila folder of this repository).
 const QUOTA_PLUGIN = 'pedila'
 const QUOTA_PLUGIN_SOURCE = 'ElKiro1311/pedila/hermes-plugin/pedila'
-const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter', 'apinex']
-// The plugin version this Pedila knows how to show in full (1.8.0: APInex; 1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
+const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter', 'apinex', 'commandcode']
+// The plugin version this Pedila knows how to show in full (1.9.0: Command Code; 1.8.0: APInex; 1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
 // 1.4.0: the models used with each API; 1.3.0: DeepSeek and Openference; 1.2.0: every key of a provider, and OpenCode
 // Go with decimals). With an earlier one, updating it is offered. From 1.2.0 on its calculation reloads by itself
 // (without restarting Hermes).
-const QUOTA_PLUGIN_WANT = '1.8.0'
+const QUOTA_PLUGIN_WANT = '1.9.0'
 const QUOTA_PLANS = ['go', 'go-teams', 'go-plus']
 const INSTALL_TIMEOUT = 180000
 
@@ -50,6 +50,7 @@ function paidKindOf(u) {
     if (h === 'api.openference.com') { return 'openference' }
     if (h === 'orcarouter.ai' || h.endsWith('.orcarouter.ai')) { return 'orcarouter' }
     if (h === 'apinex.bond' || h.endsWith('.apinex.bond')) { return 'apinex' }
+    if (h === 'commandcode.ai' || h.endsWith('.commandcode.ai')) { return 'commandcode' }
   } catch {}
   return null
 }
@@ -135,6 +136,18 @@ function quotaData(j) {
         usage: { requests: count(au.requests), tokens: count(au.tokens), cost: count(au.cost) },
         freeModels: (Array.isArray(p.free_models) ? p.free_models : []).filter(m => m && typeof m.model === 'string' && m.model).slice(0, 12)
           .map(m => ({ model: cut(m.model, 80), until: /^\d{4}-\d{2}-\d{2}$/.test(str(m.until)) ? isoOf(m.until) : null }))
+      })
+    } else if (p.kind === 'commandcode') {
+      const count = v => (num(v) === null ? null : Math.max(0, num(v)))
+      // Its USD windows: 5 hours, week and month (the month's is worked out by the plugin from the plan's total).
+      Object.assign(o, {
+        left: count(p.left), total: num(p.total) > 0 ? num(p.total) : null, extra: count(p.extra) || 0,
+        plan: cut(str(p.plan), 40), planName: cut(str(p.plan_name), 30),
+        windows: (Array.isArray(p.windows) ? p.windows : []).filter(w => w && num(w.percent) !== null).slice(0, 4)
+          .map(w => ({
+            id: cut(str(w.id), 20), percent: Math.max(0, Math.min(100, num(w.percent))), resetsAt: isoOf(w.resets_at), hours: num(w.hours),
+            used: count(w.used), limit: count(w.limit), unit: 'usd'
+          }))
       })
     } else if (p.kind === 'apinex') {
       const count = v => (num(v) === null ? null : Math.max(0, num(v)))
@@ -286,7 +299,7 @@ function modelProvider(pv) {
     // limit): that's still your balance, so it doesn't make a plan.
     // Codex is always ChatGPT's subscription: it's a plan also before Hermes has its usage (just after starting,
     // or with stale numbers). Claude through Anthropic may be a subscription or an API key: only its windows tell.
-    plan: Boolean(pv.plan_usage && typeof pv.plan_usage === 'object') || paid === 'opencode-go' || str(pv.slug || pv.id) === 'openai-codex' || (windows.length > 0 && !paid),
+    plan: Boolean(pv.plan_usage && typeof pv.plan_usage === 'object') || paid === 'opencode-go' || paid === 'commandcode' || str(pv.slug || pv.id) === 'openai-codex' || (windows.length > 0 && !paid),
     current: pv.is_current === true,
     warning: cut(str(pv.warning), 300),
     // The whole account is rate-limited until then ('?' = Hermes doesn't say until when).
@@ -1164,7 +1177,7 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex), read by the "pedila" plugin that
+   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code), read by the "pedila" plugin that
    * runs inside Hermes: the keys don't leave it, only numbers arrive.
    * { state: 'ok', data } · { state: 'missing' } if the plugin isn't there (or isn't turned on).
    */

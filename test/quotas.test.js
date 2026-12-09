@@ -25,6 +25,10 @@ test('quotas: which paid API each address is', () => {
   assert.equal(paidKindOf('https://api.apinex.bond/v1'), 'apinex')
   assert.equal(paidKindOf('https://api.apinex.bond.evil.example/v1'), null)
   assert.equal(paidKindOf('https://notapinex.bond/v1'), null)
+  assert.equal(paidKindOf('https://api.commandcode.ai/provider/v1'), 'commandcode')
+  assert.equal(paidKindOf('https://commandcode.ai/v1'), 'commandcode')
+  assert.equal(paidKindOf('https://api.commandcode.ai.evil.example/v1'), null)
+  assert.equal(paidKindOf('https://notcommandcode.ai/v1'), null)
   assert.equal(paidKindOf(''), null)
 })
 
@@ -76,9 +80,25 @@ test("quotas: APInex's answer (plugin 1.8.0)", () => {
   assert.deepEqual(a.tokens, { mode: 'free', plan: 'FREE', unlimited: false, limit: 25000000, used: 3326, left: 24996674, resetsAt: '2026-12-01T00:00:00+00:00', expiresAt: null, allowed: true })
   assert.deepEqual([odd.reserved, odd.rpm, odd.keySpent, odd.tokens.mode, odd.tokens.limit, odd.tokens.allowed], [0, null, null, null, null, null])
   assert.equal(bare.tokens, null)
-  assert.equal(QUOTA_PLUGIN_WANT, '1.8.0')
   assert.equal(quotaPluginOutdated('1.7.0'), true)
-  assert.equal(quotaPluginOutdated('1.8.0'), false)
+})
+
+test("quotas: Command Code's answer (plugin 1.9.0)", () => {
+  const win = { id: 'monthly', percent: 0, resets_at: '2027-01-09T23:14:25+00:00', hours: null, used: 0, limit: 70, unit: 'usd' }
+  const d = quotaData({ plugin: 'pedila', version: '1.9.0', providers: [
+    { kind: 'commandcode', name: 'Command Code', ok: true, plan: 'individual-goat', plan_name: 'GOAT', left: 70, total: 70, extra: 0,
+      windows: [{ id: 'rolling', percent: 0, resets_at: null, hours: 5, used: 0, limit: 14, unit: 'usd' }, { id: 'weekly', percent: 0, resets_at: null, hours: null, used: 0, limit: 35, unit: 'usd' }, win] },
+    { kind: 'commandcode', name: 'Command Code', ok: true, left: -3, total: 0, extra: 'x', windows: [null, { id: 'weekly', percent: 'x' }, { id: 'rolling', percent: 140, used: -1, limit: 'y' }] },
+    { kind: 'commandcode', name: 'Command Code', ok: false, error: 'the key isn\'t valid or isn\'t allowed to see this' }
+  ] })
+  const [a, odd, bad] = d.providers
+  assert.deepEqual([a.kind, a.left, a.total, a.extra, a.plan, a.planName], ['commandcode', 70, 70, 0, 'individual-goat', 'GOAT'])
+  assert.deepEqual(a.windows.map(w => [w.id, w.percent, w.resetsAt, w.hours, w.used, w.limit]), [['rolling', 0, null, 5, 0, 14], ['weekly', 0, null, null, 0, 35], ['monthly', 0, '2027-01-09T23:14:25+00:00', null, 0, 70]])
+  assert.deepEqual([odd.left, odd.total, odd.extra, odd.windows.length, odd.windows[0].percent, odd.windows[0].used, odd.windows[0].limit], [0, null, 0, 1, 100, 0, null])
+  assert.equal(bad.ok, false)
+  assert.equal(QUOTA_PLUGIN_WANT, '1.9.0')
+  assert.equal(quotaPluginOutdated('1.8.0'), true)
+  assert.equal(quotaPluginOutdated('1.9.0'), false)
 })
 
 test("quotas: Hermes's own providers, which come without an address", () => {
@@ -181,6 +201,18 @@ test("quotas: the simple view's figure (how much of the total has been used)", a
   assert.deepEqual(ax(null), [0, '$5.00 left', false, null]) // the balance, against the highest seen
   assert.deepEqual(ax({ unlimited: true, left: null }), [0, '$5.00 left', false, null])
   assert.deepEqual(ax(null, null), [null, '—', false, null])
+
+  // Command Code: the month is the total; a shorter window at 80% or more that passes it is the warning; without the month, only what's left.
+  const cc = (windows, more = {}) => full({ kind: 'commandcode', left: 70, extra: 0, windows, ...more })
+  const w = (id, percent, hours = null, resetsAt = null) => ({ id, percent, hours, resetsAt })
+  assert.deepEqual(cc([w('rolling', 0, 5), w('weekly', 0), w('monthly', 0)]), [0, '$70.00 left', false, null])
+  assert.deepEqual(cc([w('rolling', 10, 5), w('weekly', 20), w('monthly', 30)], { left: 49, extra: 5 }), [30, '$54.00 left', false, null])
+  assert.deepEqual(cc([w('rolling', 90.5, 5, '2026-12-10T05:00:00Z'), w('weekly', 40), w('monthly', 30)]), [30, '$70.00 left', false, { id: 'rolling', hours: 5, pct: 90, at: Date.parse('2026-12-10T05:00:00Z') }])
+  assert.deepEqual(cc([w('rolling', 100, 5), w('weekly', 85), w('monthly', 90)]), [90, '$70.00 left', false, { id: 'rolling', hours: 5, pct: 100, at: null }])
+  assert.deepEqual(cc([w('rolling', 50, 5), w('weekly', 85), w('monthly', 90)]), [90, '$70.00 left', false, null])
+  assert.deepEqual(cc([w('rolling', 99, 5), w('monthly', 10)], { left: 0 }), [10, 'no balance', true, { id: 'rolling', hours: 5, pct: 99, at: null }])
+  assert.deepEqual(cc([w('rolling', 99, 5), w('weekly', 99)], { left: 12.5 }), [null, '$12.50 left', false, null]) // an unknown plan: no month, no total
+  assert.deepEqual(cc([], { left: null }), [null, '—', false, null])
 
   // Venice: its two balances together, against the highest Pedila has seen; with neither, the day's DIEM.
   const ve = more => full({ kind: 'venice', usd: null, bundled: null, diem: null, nextEpoch: 'x', access: true, ...more })
@@ -410,8 +442,9 @@ test('quotas: does the plugin have to be updated?', () => {
   assert.equal(quotaPluginOutdated('1.5.0'), true)
   assert.equal(quotaPluginOutdated('1.6.0'), true)
   assert.equal(quotaPluginOutdated('1.7.0'), true)
-  assert.equal(quotaPluginOutdated('1.8.0'), false)
-  assert.equal(quotaPluginOutdated('1.8.1'), false)
+  assert.equal(quotaPluginOutdated('1.8.0'), true)
+  assert.equal(quotaPluginOutdated('1.9.0'), false)
+  assert.equal(quotaPluginOutdated('1.9.1'), false)
   assert.equal(quotaPluginOutdated('2.0.0'), false)
 })
 
@@ -515,14 +548,14 @@ test("quotas: a plugin updated on disk but not loaded yet isn't offered again", 
   const Q = 'GET /api/plugins/pedila/cuotas'
   const D = 'GET plugins'
   const ask = async routes => { const h = fakeHermes(routes); const r = await h.c.quotas(); return [r.outdated, r.onDisk, r.restart, h.calls.length] }
-  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.8.0') }), [true, '1.8.0', true, 2])
+  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.9.0') }), [true, '1.9.0', true, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.0.1') }), [true, '1.0.1', false, 2])
   // Not being able to know is taken as "not updated"; up to date, it isn't even asked.
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: { status: 401 } }), [true, '', false, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0') }), [true, '', false, 2])
-  assert.deepEqual(await ask({ [Q]: answer('1.8.0') }), [false, '', false, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.9.0') }), [false, '', false, 1])
   // Up to date in what reloads by itself, but with the fixed part from before.
-  assert.deepEqual(await ask({ [Q]: answer('1.8.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.9.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
 })
 
 test('quotas: what the card says about the plugin', async () => {

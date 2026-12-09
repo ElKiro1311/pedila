@@ -14,6 +14,7 @@ Hermes. (The route keeps its Spanish name, "quotas": the installed versions of t
 | Openference | credit balance and plan; with a paid plan, % used of its windows and when they reset; the free models and until when they're free |
 | OrcaRouter | the same as OpenRouter (its API copies OpenRouter's `/key` and `/credits`, under `/api/v1`) |
 | APInex | USD balance, requests per minute and what the key spent (`/v1/balance`); the daily free tokens of the `free/*` models, or a subscription's, with what's left and when they reset (`/v1/subscription`) |
+| Command Code | what is left of the month's credits and of any extra balance (`/alpha/billing/credits`), % used of the 5-hour, weekly and monthly windows with when they reset, and the plan, which gives the month's total (`/alpha/billing/subscriptions`) |
 
 A provider may have several keys (`hermes auth add`, Hermes's credential pool): each one comes out as a quota of its
 own, with which one Hermes uses now and which ones are resting until their limit resets. They're called after

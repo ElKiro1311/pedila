@@ -1027,6 +1027,91 @@ class NewProviders(unittest.TestCase):
         self.assertIs(core.FETCHERS["apinex"], core.fetch_apinex)
         self.assertEqual(core.NAMES["apinex"], "APInex")
 
+    CC_CREDITS = {"credits": {"belowThreshold": False, "creditThreshold": 0, "monthlyCredits": 70, "purchasedCredits": 0, "freeCredits": 0},
+                  "windowLimits": {"limited": True, "exceeded": None, "fiveHour": {"used": 0, "cap": 14, "exceeded": False, "resetAt": 0},
+                                   "weekly": {"used": 0, "cap": 35, "exceeded": False, "resetAt": 0}},
+                  "sandboxAccess": True, "sandboxMinutes": {"usedMinutes": 0, "limitMinutes": 0, "overageUsd": 0, "resetAt": 1798761600000}}
+    CC_SUB = {"success": True, "data": {"id": "sub_X", "status": "active", "planId": "individual-goat", "currentPeriodStart": "2026-12-09T23:14:25.000Z",
+                                         "currentPeriodEnd": "2027-01-09T23:14:25.000Z", "cancelAtPeriodEnd": False}}
+
+    def cc(self, credits, sub, **kw):
+        routes = {"https://api.commandcode.ai/alpha/billing/credits": credits, "https://api.commandcode.ai/alpha/billing/subscriptions": sub}
+        e = {"base": "https://api.commandcode.ai/provider/v1", "key": "cc-key-of-the-test"}
+        return core.fetch_commandcode(self.client({u: r for u, r in routes.items() if r is not None}), e)
+
+    def test_commandcode(self):
+        for url, kind in (("https://api.commandcode.ai/provider/v1", "commandcode"), ("https://commandcode.ai/x", "commandcode"),
+                          ("http://api.commandcode.ai/provider/v1", None), ("https://api.commandcode.ai.evil.example/v1", None),
+                          ("https://notcommandcode.ai/v1", None)):
+            self.assertEqual(core.kind_of(url), kind, url)
+        self.assertIs(core.FETCHERS["commandcode"], core.fetch_commandcode)
+        self.assertEqual(core.NAMES["commandcode"], "Command Code")
+        self.assertIn("commandcode", core.ORDER)
+
+    def test_commandcode_goat(self):
+        # Its real answers (2026-12-09), at the root of the host whatever the path Hermes has.
+        out = self.cc((200, self.CC_CREDITS), (200, self.CC_SUB))
+        self.assertEqual([u for u, _h in self.calls], ["https://api.commandcode.ai/alpha/billing/credits", "https://api.commandcode.ai/alpha/billing/subscriptions"])
+        self.assertTrue(all(h["Authorization"] == "Bearer cc-key-of-the-test" and h["Accept"] == "application/json" for _u, h in self.calls))
+        self.assertEqual(out, {"plan": "individual-goat", "plan_name": "GOAT", "left": 70.0, "total": 70.0, "extra": 0.0, "windows": [
+            {"id": "rolling", "percent": 0.0, "resets_at": None, "hours": 5, "used": 0.0, "limit": 14.0, "unit": "usd"},
+            {"id": "weekly", "percent": 0.0, "resets_at": None, "hours": None, "used": 0.0, "limit": 35.0, "unit": "usd"},
+            {"id": "monthly", "percent": 0.0, "resets_at": "2027-01-09T23:14:25+00:00", "hours": None, "used": 0.0, "limit": 70.0, "unit": "usd"}]})
+        self.assertNotIn("cc-key", str(out))
+
+    def test_commandcode_spent_and_extra(self):
+        credits = {"credits": {"monthlyCredits": 17.5, "purchasedCredits": 5, "freeCredits": 1.5},
+                   "windowLimits": {"fiveHour": {"used": 3.5, "cap": 14, "exceeded": False, "resetAt": 1798761600000}, "weekly": {"used": 0, "cap": 0}}}
+        out = self.cc((200, credits), (200, self.CC_SUB))
+        self.assertEqual((out["left"], out["total"], out["extra"]), (17.5, 70.0, 6.5))
+        self.assertEqual([w["id"] for w in out["windows"]], ["rolling", "monthly"])  # (a window with no cap is left out)
+        self.assertEqual((out["windows"][0]["percent"], out["windows"][0]["resets_at"]), (25.0, "2027-01-01T00:00:00+00:00"))
+        self.assertEqual((out["windows"][1]["percent"], out["windows"][1]["used"]), (75.0, 52.5))
+        # windowLimits inside credits, and the total the answer gives when it's higher than the plan's.
+        credits = {"credits": {"monthlyCredits": 10, "monthlyCreditsGranted": 80, "windowLimits": {"weekly": {"used": 7, "cap": 35}}}}
+        out = self.cc((200, credits), (200, self.CC_SUB))
+        self.assertEqual((out["total"], [w["id"] for w in out["windows"]]), (80.0, ["weekly", "monthly"]))
+        self.assertEqual(out["windows"][0]["percent"], 20.0)
+
+    def test_commandcode_exceeded_window(self):
+        credits = {"credits": {"monthlyCredits": 40}, "windowLimits": {"fiveHour": {"used": 13.9, "cap": 14, "exceeded": True, "resetAt": 1798761600000}}}
+        out = self.cc((200, credits), (200, self.CC_SUB))
+        self.assertEqual((out["windows"][0]["percent"], out["windows"][0]["used"]), (100.0, 13.9))
+
+    def test_commandcode_without_plan(self):
+        # No plan (data: null): the free credits. Without a granted total there's only what's left; with one, the month.
+        none = (200, {"success": True, "data": None})
+        out = self.cc((200, self.CC_CREDITS), none)
+        self.assertEqual((out["plan"], out["plan_name"], out["left"], out["total"]), (None, None, 70.0, None))
+        self.assertEqual([w["id"] for w in out["windows"]], ["rolling", "weekly"])
+        credits = {"credits": {"monthlyCredits": 3, "monthlyCreditsGranted": 5}}
+        out = self.cc((200, credits), none)
+        self.assertEqual((out["total"], out["windows"][0]["id"], out["windows"][0]["percent"], out["windows"][0]["resets_at"]), (5.0, "monthly", 40.0, None))
+
+    def test_commandcode_subscriptions_failing(self):
+        for sub in ((404, {}), (500, {}), (401, {}), (200, ["odd"]), (200, ValueError("no json")), None):
+            out = self.cc((200, self.CC_CREDITS), sub)
+            self.assertEqual((out["plan"], out["total"], out["left"]), (None, None, 70.0), sub)
+            self.assertEqual([w["id"] for w in out["windows"]], ["rolling", "weekly"])
+
+    def test_commandcode_unknown_plan(self):
+        sub = (200, {"success": True, "data": {"status": "active", "planId": "individual-mega", "currentPeriodEnd": "2027-01-09T23:14:25.000Z"}})
+        out = self.cc((200, {"credits": {"monthlyCredits": 12}}), sub)
+        self.assertEqual((out["plan"], out["plan_name"], out["total"], [w["id"] for w in out["windows"]]), ("individual-mega", "mega", None, []))
+        out = self.cc((200, {"credits": {"monthlyCredits": 12, "monthlyCreditsGranted": 500}}), sub)
+        self.assertEqual((out["total"], out["windows"][0]["id"], out["windows"][0]["used"]), (500.0, "monthly", 488.0))
+
+    def test_commandcode_bad_key_or_answer(self):
+        with self.assertRaises(core._Fail) as err:
+            self.cc((401, {}), (200, self.CC_SUB))
+        self.assertNotIn("cc-key", str(err.exception))
+        with self.assertRaises(core._Fail):
+            self.cc((403, {}), None)
+        with self.assertRaises(core._Fail):
+            self.cc((200, {"credits": {}}), (200, self.CC_SUB))
+        with self.assertRaises(core._Fail):
+            self.cc((200, ValueError("no json")), None)
+
     def test_deepseek(self):
         url = "https://api.deepseek.com/user/balance"
         e = {"base": "https://api.deepseek.com/v1", "key": "sk-deepseek-key"}

@@ -103,6 +103,14 @@ export function quotaTotal(p, observe = () => null, now = Date.now()) {
     }
     return out
   }
+  if (p.kind === 'commandcode') {
+    // The month is its total (the plugin works it out from the plan); the 5-hour and weekly windows can stop it before.
+    // Without the month's window (a plan that isn't known) there's no total: only what is left.
+    const all = some(p.left) ? p.left + (p.extra || 0) : null
+    out.text = left(all, usd(all))
+    out.warn = all !== null && !(all > 0)
+    if (!p.windows.some(w => w.id === 'monthly')) { return out }
+  }
   if (p.kind === 'deepseek') {
     // With balances in two currencies, the one with the most left (a yuan is about a seventh of a dollar).
     const worth = (b, n) => (b.currency === 'CNY' ? n / 7 : n)
