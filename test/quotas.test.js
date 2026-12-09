@@ -106,6 +106,10 @@ test("quotas: Hermes's own providers, which come without an address", () => {
   assert.equal(paidKindOfProvider({ slug: 'OpenRouter' }), 'openrouter')
   assert.equal(paidKindOfProvider({ slug: 'deepseek', authenticated: false }), null)
   assert.equal(paidKindOfProvider({ slug: 'deepseek', is_user_defined: true }), null)
+  // Hermes's own Command Code, and its Claude models ("commandcode-anthropic"): the same key and quota.
+  assert.equal(paidKindOfProvider({ slug: 'commandcode', is_user_defined: false }), 'commandcode')
+  assert.equal(paidKindOfProvider({ slug: 'commandcode-anthropic' }), 'commandcode')
+  assert.equal(paidKindOfProvider({ slug: 'commandcode-anthropic-x' }), null)
   assert.equal(paidKindOfProvider({ slug: 'deepseek', api_url: 'https://proxy.example/v1' }), null)
   assert.equal(paidKindOfProvider({ slug: 'mine', api_url: 'https://api.openference.com/v1' }), 'openference')
   assert.equal(paidKindOfProvider({ slug: 'orcarouter', is_user_defined: true, api_url: 'https://api.orcarouter.ai/v1' }), 'orcarouter')

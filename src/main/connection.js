@@ -59,8 +59,9 @@ function paidKindOf(u) {
 function paidKindOfProvider(pv) {
   const url = pv.api_url || pv.base_url
   if (url) { return paidKindOf(url) }
-  const slug = str(pv.slug).toLowerCase()
-  return pv.authenticated !== false && pv.is_user_defined !== true && ['openrouter', 'opencode-go', 'opencode-zen', 'deepseek'].includes(slug) ? slug : null
+  // Hermes's "commandcode-anthropic" (the Claude models) is the same Command Code key and quota.
+  const slug = str(pv.slug).toLowerCase().replace(/^commandcode-anthropic$/, 'commandcode')
+  return pv.authenticated !== false && pv.is_user_defined !== true && ['openrouter', 'opencode-go', 'opencode-zen', 'deepseek', 'commandcode'].includes(slug) ? slug : null
 }
 
 const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null)

@@ -1306,16 +1306,16 @@ class Keys(unittest.TestCase):
     def test_which_providers_are_asked_for(self):
         asked = lambda cfg: [(n, u, b) for n, u, _m, b in core._candidates(cfg)]  # noqa: E731
         own = [("openrouter", "https://openrouter.ai/api/v1", True), ("opencode-go", GO_URL, True), ("opencode-zen", "https://opencode.ai/zen/v1", True),
-               ("deepseek", "https://api.deepseek.com/v1", True)]
+               ("deepseek", "https://api.deepseek.com/v1", True), ("commandcode", "https://api.commandcode.ai/provider/v1", True)]
         self.assertEqual(asked({}), own)
         self.assertEqual(asked({"providers": "garbage", "custom_providers": 3}), own)
         # Turned off in config.yaml: it isn't asked for, even if it's one of Hermes's own.
         self.assertEqual(asked({"providers": {"OpenCode-Go": {"enabled": False}, "venice": {"api": "https://api.venice.ai/api/v1", "enabled": "no"}},
-                                "custom_providers": [{"name": "or2", "base_url": "https://openrouter.ai/api/v1", "enabled": 0}]}), [own[0], own[2], own[3]])
+                                "custom_providers": [{"name": "or2", "base_url": "https://openrouter.ai/api/v1", "enabled": 0}]}), [own[0], own[2], own[3], own[4]])
         # One of Hermes's own that config.yaml redefines, and one of its names at another API.
         got = asked({"providers": {"openrouter": {"base_url": "https://openrouter.ai/api/v1", "key_env": "MINE"}, "deepseek": {"base_url": "https://openrouter.ai/api/v1"},
                                    "local": {"base_url": "http://192.168.1.50:8080/v1"}}})
-        self.assertEqual(got, [("openrouter", "https://openrouter.ai/api/v1", False), *own[1:3], ("deepseek", "https://openrouter.ai/api/v1", False)])
+        self.assertEqual(got, [("openrouter", "https://openrouter.ai/api/v1", False), *own[1:3], ("deepseek", "https://openrouter.ai/api/v1", False), own[4]])
 
 
 class Shell(unittest.TestCase):

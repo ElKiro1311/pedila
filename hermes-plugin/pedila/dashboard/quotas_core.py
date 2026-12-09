@@ -203,7 +203,9 @@ def _config() -> dict:
 
 # Hermes's own, recognized by their name (without an address in config.yaml).
 BUILTIN = {"openrouter": "https://openrouter.ai/api/v1", "opencode-go": "https://opencode.ai/zen/go/v1",
-           "opencode-zen": "https://opencode.ai/zen/v1", "deepseek": "https://api.deepseek.com/v1"}
+           "opencode-zen": "https://opencode.ai/zen/v1", "deepseek": "https://api.deepseek.com/v1",
+           "commandcode": "https://api.commandcode.ai/provider/v1"}
+# (Hermes's "commandcode-anthropic" uses the same key, so the same quota: it isn't counted twice.)
 
 
 def _url_of(entry: dict) -> str:
