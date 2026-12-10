@@ -1112,6 +1112,87 @@ class NewProviders(unittest.TestCase):
         with self.assertRaises(core._Fail):
             self.cc((200, ValueError("no json")), None)
 
+    # AnyRouter's real answers (2026-12-10, ids changed): a Pro plan, and a Free account that never topped up.
+    AR_PRO = {"balance": 20, "monthly_balance": 20, "topup_balance": 0, "plan_credit": 20, "bought_credit": 0, "used": 0, "today_cost": 0, "currency": "usd",
+              "billing_provider": "polar", "plan_credit_lots": [{"id": "lot_X", "granted_at": "2026-12-10T15:00:39Z", "expires_at": "2027-01-10T15:00:28Z",
+                                                                  "amount": 20, "remaining": 20, "source": "plan_monthly", "plan": "pro"}],
+              "next_expiry": {"at": "2027-01-10T15:00:28Z", "amount": 20}, "expired_recent": []}
+    AR_FREE = {"balance": 0, "monthly_balance": 0, "topup_balance": 0, "plan_credit": 0, "bought_credit": 0, "used": 0, "today_cost": 0, "currency": "usd",
+               "billing_provider": "polar", "free_requests": {"remaining": 5, "limit": 5}, "plan_credit_lots": [], "next_expiry": None, "expired_recent": []}
+    AR_ME = {"plan": "pro", "balance": 20, "email": "someone@example.com", "name": "Some One", "id": "usr_X"}
+
+    def ar(self, credits, me):
+        routes = {"https://anyrouter.dev/api/v1/credits": credits, "https://anyrouter.dev/api/v1/me": me}
+        e = {"base": "https://anyrouter.dev/api/v1", "key": "ar-key-of-the-test"}
+        return core.fetch_anyrouter(self.client({u: r for u, r in routes.items() if r is not None}), e)
+
+    def test_anyrouter_addresses(self):
+        for url, kind in (("https://anyrouter.dev/api/v1", "anyrouter"), ("https://api.anyrouter.dev/v1", "anyrouter"), ("http://anyrouter.dev/api/v1", None),
+                          ("https://anyrouter.top/api/v1", None), ("https://api.anyrouter.top/v1", None), ("https://anyrouter.dev.evil.example/v1", None),
+                          ("https://notanyrouter.dev/v1", None)):
+            self.assertEqual(core.kind_of(url), kind, url)
+        self.assertIs(core.FETCHERS["anyrouter"], core.fetch_anyrouter)
+        self.assertEqual(core.NAMES["anyrouter"], "AnyRouter")
+        self.assertIn("anyrouter", core.ORDER)
+        # A custom provider of Hermes (providers.anyrouter); the clone isn't asked for.
+        cfg = {"providers": {"anyrouter": {"api": "https://anyrouter.dev/api/v1", "key_env": "ANYROUTER_API_KEY"}, "clone": {"api": "https://anyrouter.top/api/v1"}}}
+        self.assertEqual([(n, u) for n, u, _m, b in core._candidates(cfg) if not b], [("anyrouter", "https://anyrouter.dev/api/v1")])
+
+    def test_anyrouter_pro(self):
+        out = self.ar((200, self.AR_PRO), (200, self.AR_ME))
+        self.assertEqual(out, {"plan": "pro", "balance": 20.0, "extra": 0.0, "has_plan": True, "free_unlimited": True, "trial": None, "windows": [
+            {"id": "monthly", "percent": 0.0, "resets_at": "2027-01-10T15:00:28+00:00", "hours": None, "used": 0.0, "limit": 20.0, "unit": "usd"}]})
+        self.assertEqual([u for u, _h in self.calls], ["https://anyrouter.dev/api/v1/credits", "https://anyrouter.dev/api/v1/me"])
+        self.assertTrue(all(h["Authorization"] == "Bearer ar-key-of-the-test" and h["Accept"] == "application/json" for _u, h in self.calls))
+        # Nothing of the account (email, name, id) nor the key goes out.
+        for secret in ("someone@example.com", "Some One", "usr_X", "ar-key"):
+            self.assertNotIn(secret, str(out))
+        # Part of the credit spent, and a top-up balance.
+        spent = dict(self.AR_PRO, balance=17.5, topup_balance=3, plan_credit_lots=[dict(self.AR_PRO["plan_credit_lots"][0], remaining=12.5)])
+        out = self.ar((200, spent), (200, self.AR_ME))
+        self.assertEqual((out["extra"], out["windows"][0]["used"], out["windows"][0]["percent"]), (3.0, 7.5, 37.5))
+        # Without lots, what is left of the plan's credit; without next_expiry, the nearest expiry.
+        out = self.ar((200, dict(self.AR_PRO, plan_credit_lots=[], next_expiry=None)), None)
+        self.assertEqual((out["windows"][0]["limit"], out["windows"][0]["resets_at"], out["has_plan"]), (20.0, None, True))
+        lots = [dict(self.AR_PRO["plan_credit_lots"][0], expires_at="2027-02-01T00:00:00Z"), dict(self.AR_PRO["plan_credit_lots"][0], expires_at="2027-01-05T00:00:00Z", amount=5, remaining=5),
+                {"source": "topup", "amount": 99, "remaining": 99}]
+        out = self.ar((200, dict(self.AR_PRO, plan_credit_lots=lots, next_expiry=None)), None)
+        self.assertEqual((out["windows"][0]["limit"], out["windows"][0]["resets_at"]), (25.0, "2027-01-05T00:00:00+00:00"))
+
+    def test_anyrouter_free_without_credit_is_a_trial(self):
+        out = self.ar((200, self.AR_FREE), (200, dict(self.AR_ME, plan="free")))
+        self.assertEqual(out, {"plan": "free", "balance": 0.0, "extra": 0.0, "has_plan": False, "free_unlimited": False, "windows": [],
+                               "trial": {"remaining": 5.0, "limit": 5.0}})
+
+    def test_anyrouter_free_with_a_top_up_has_a_daily_window(self):
+        body = dict(self.AR_FREE, balance=5, topup_balance=5, bought_credit=5, free_requests={"remaining": 1500, "limit": 2000})
+        out = self.ar((200, body), (200, dict(self.AR_ME, plan="free")))
+        self.assertEqual((out["trial"], out["extra"], out["free_unlimited"], out["has_plan"]), (None, 10.0, False, False))
+        [w] = out["windows"]
+        self.assertEqual((w["id"], w["percent"], w["used"], w["limit"], w["unit"]), ("daily", 25.0, 500.0, 2000.0, "requests"))
+        reset = datetime.fromisoformat(w["resets_at"])
+        self.assertEqual((reset.hour, reset.minute, reset.second, reset.utcoffset().total_seconds()), (0, 0, 0, 0))
+        self.assertTrue(0 < (reset - datetime.now(UTC)).total_seconds() <= 86400)
+        # A plan with both (Go): the month first, then the day.
+        go = dict(self.AR_PRO, free_requests={"remaining": 10000, "limit": 10000})
+        self.assertEqual([x["id"] for x in self.ar((200, go), None)["windows"]], ["monthly", "daily"])
+
+    def test_anyrouter_me_failing_goes_on(self):
+        for me in ((401, {}), (404, {}), (500, {}), (200, ["odd"]), (200, {"plan": 3}), (200, ValueError("no json")), None):
+            out = self.ar((200, self.AR_PRO), me)
+            self.assertIsNone(out["plan"], me)
+            self.assertEqual((out["balance"], len(out["windows"])), (20.0, 1))
+
+    def test_anyrouter_bad_key_or_answer(self):
+        for status in (401, 403):
+            with self.assertRaises(core._Fail) as err:
+                self.ar((status, {}), (200, self.AR_ME))
+            self.assertIn("Credits", str(err.exception))
+            self.assertNotIn("ar-key", str(err.exception))
+        for bad in ((200, {}), (200, {"balance": "x"}), (200, ValueError("no json")), (500, {})):
+            with self.assertRaises(core._Fail):
+                self.ar(bad, None)
+
     def test_deepseek(self):
         url = "https://api.deepseek.com/user/balance"
         e = {"base": "https://api.deepseek.com/v1", "key": "sk-deepseek-key"}

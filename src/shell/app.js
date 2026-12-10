@@ -3432,12 +3432,12 @@ function panelLocalCard() {
     }))
 }
 
-// ── Quotas of the paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code) ──────────────────────────────────
+// ── Quotas of the paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter) ──────────────────────────────────
 // The "pedila" plugin reads them inside Hermes (the keys don't leave it). The card only appears if that
 // Hermes has one of those APIs: with the plugin, the ones that have a key; without it, a button to turn it
 // on if Hermes has any set. If not, nothing shows.
 const Q = { data: { local: null, server: null }, at: { local: 0, server: 0 }, loading: { local: false, server: false }, again: { local: false, server: false }, gen: { local: 0, server: 0 }, err: { local: '', server: '' }, login: { local: false, server: false }, note: { local: '', server: '' }, busy: { local: '', server: '' }, ask: { local: null, server: null }, installed: { local: false, server: false }, updated: { local: false, server: false }, updNote: { local: '', server: '' }, updAsk: { local: null, server: null }, restarted: { local: false, server: false }, host: { local: 0, server: 0 } }
-const QUOTA_NAMES = { openrouter: 'OpenRouter', venice: 'Venice', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', deepseek: 'DeepSeek', openference: 'Openference', orcarouter: 'OrcaRouter', apinex: 'APInex', commandcode: 'Command Code' }
+const QUOTA_NAMES = { openrouter: 'OpenRouter', venice: 'Venice', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', deepseek: 'DeepSeek', openference: 'Openference', orcarouter: 'OrcaRouter', apinex: 'APInex', commandcode: 'Command Code', anyrouter: 'AnyRouter' }
 const RESET_NAMES = { daily: tr('daily'), weekly: tr('weekly'), monthly: tr('monthly') }
 const PLAN_NAMES = { go: 'Go', 'go-plus': 'Go Plus', 'go-teams': 'Go Teams' }
 
@@ -3727,6 +3727,7 @@ function quotaMetric({ label, value, pct = null, note = '', warn = false, title 
 // What the plugin says when it can't read a provider. Its 1.0.0 version said it in Spanish.
 const PLUGIN_ES = {
   'la clave no vale o no tiene permiso para ver esto': "the key isn't valid or isn't allowed to see this",
+  'la clave no vale o no tiene el permiso «Credits»': "the key isn't valid or doesn't have the Credits permission",
   'el proveedor no tiene este dato': "the provider doesn't have this data",
   'el proveedor pide esperar (demasiadas consultas)': 'the provider asks to wait (too many queries)',
   'respuesta ilegible del proveedor': 'unreadable answer from the provider',
@@ -3890,6 +3891,24 @@ function quotaInfo(p, conn = S.active) {
     if (p.planName) { line(`Plan: ${p.planName}`) }
     if (!p.windows.some(w => w.id === 'monthly')) { line(tr("Command Code doesn't say this plan's monthly total: only what's left is shown.")) }
     if (all !== null && !(all > 0)) { line(tr("No credits left: Command Code doesn't answer until the month renews or you top up."), 'warn') }
+  } else if (p.kind === 'anyrouter') {
+    // The month is the plan's USD credit; the day's free requests only come with a top-up (Free, Go) and reset at 00:00 UTC.
+    big(usd(p.balance), tr('Balance you have left on AnyRouter'))
+    for (const w of p.windows) {
+      const at = w.resetsAt ? Date.parse(w.resetsAt) : NaN
+      const rest = w.limit !== null && w.used !== null ? Math.max(0, w.limit - w.used) : null
+      const reqs = w.unit === 'requests'
+      metric({
+        label: reqs ? tr('Free requests') : tr('Month'),
+        value: rest !== null ? tr('{0} of {1}', reqs ? kfmt(rest) : usd(rest), reqs ? kfmt(w.limit) : usd(w.limit)) : tr('{0}% used', Math.floor(w.percent)),
+        pct: w.percent, note: Number.isFinite(at) ? (reqs ? resetText(at, now) : tr('credit expires {0}', full(at))) : '', warn: w.percent >= 100
+      })
+    }
+    if (p.extra > 0) { line(tr('Top-up balance: {0}', usd(p.extra))) }
+    if (p.freeUnlimited) { line(tr('Free requests: no daily limit')) }
+    if (p.trial) { line(tr('Free requests: trial, {0} of {1}', kfmt(p.trial.remaining), kfmt(p.trial.limit))) }
+    if (p.plan) { line(`Plan: ${p.plan.charAt(0).toUpperCase()}${p.plan.slice(1)}`) }
+    if (!p.hasPlan && p.balance !== null && p.balance < 2) { line(tr('The free models need at least $2 of balance.'), 'warn') }
   } else if (p.kind === 'apinex') {
     const t = p.tokens
     const sub = t && t.mode === 'subscription'
@@ -4048,7 +4067,7 @@ function quotaUpdateRow(conn, q) {
       el('div', { class: 'q-actions' }, el('button', { class: 'btn-primary', text: busy === 'restarting' ? tr('Restarting Hermes…') : tr('Restart Hermes now'), disabled: Boolean(busy), onclick: () => restartForQuotas(conn) })))
   }
   if (notice === 'ask') { return scanQuestion(conn, ask, () => updateQuotas(conn, true), () => { Q.updAsk[conn] = null }) }
-  const parts = [el('p', { class: 'small', text: tr("There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex and Command Code.") })]
+  const parts = [el('p', { class: 'small', text: tr("There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex, Command Code and AnyRouter.") })]
   // When loading a plugin, a Hermes with username and password and no fixed "secret" closes its web
   // sessions.
   if (conn === 'server') { parts.push(el('p', { class: 'muted small', text: tr("Careful: when it changes it, the server's Hermes may close its web sessions (Pedila's too) and you'll have to sign in again once.") })) }

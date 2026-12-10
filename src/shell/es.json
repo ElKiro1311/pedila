@@ -845,7 +845,7 @@
  "{0} more models": "{0} modelos más",
  "In all: {0} tokens": "En total: {0} tokens",
  "{0} in the cache": "{0} de caché",
- "There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex and Command Code.": "Hay un complemento de cuotas nuevo: enseña qué modelos has usado con cada API, con cada clave y de tu IA local, y también lee DeepSeek, Openference, OrcaRouter, APInex y Command Code.",
+ "There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex, Command Code and AnyRouter.": "Hay un complemento de cuotas nuevo: enseña qué modelos has usado con cada API, con cada clave y de tu IA local, y también lee DeepSeek, Openference, OrcaRouter, APInex, Command Code y AnyRouter.",
  "Without a plan or credits, at most the free models answer: Openference limits them per day and may ask for a credit balance for them too (it only says so when it happens).": "Sin plan ni créditos responden, como mucho, los modelos gratis: Openference los limita por día y también puede pedir saldo para usarlos (solo lo dice cuando pasa).",
  "With other keys, or not known which one": "Con otras claves, o sin saber cuál",
  "What was spent before the plugin noted down the key (from its version 1.5.0 on), by a part of Hermes that hasn't restarted since, or with a key that isn't in the list.": "Lo gastado antes de que el complemento apuntara la clave (desde su versión 1.5.0), por una parte de Hermes que no se ha reiniciado desde entonces o con una clave que no está en la lista.",
@@ -974,5 +974,13 @@
  "no window started": "sin ventana empezada",
  "Extra balance (bought or free): {0}": "Saldo extra (comprado o gratis): {0}",
  "Command Code doesn't say this plan's monthly total: only what's left is shown.": "Command Code no dice el total mensual de este plan: solo se enseña lo que queda.",
- "No credits left: Command Code doesn't answer until the month renews or you top up.": "Sin créditos: Command Code no responde hasta que se renueve el mes o recargues."
+ "No credits left: Command Code doesn't answer until the month renews or you top up.": "Sin créditos: Command Code no responde hasta que se renueve el mes o recargues.",
+ "Balance you have left on AnyRouter": "Saldo que te queda en AnyRouter",
+ "Free requests": "Peticiones gratis",
+ "credit expires {0}": "el crédito caduca el {0}",
+ "Top-up balance: {0}": "Saldo de recarga: {0}",
+ "Free requests: no daily limit": "Peticiones gratis: sin límite diario",
+ "Free requests: trial, {0} of {1}": "Peticiones gratis: prueba, {0} de {1}",
+ "The free models need at least $2 of balance.": "Los modelos gratis necesitan al menos 2 $ de saldo.",
+ "the key isn't valid or doesn't have the Credits permission": "la clave no vale o no tiene el permiso «Credits»"
 }

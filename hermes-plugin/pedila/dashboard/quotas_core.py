@@ -16,6 +16,8 @@ What it gives of each paid API with a key:
   daily free tokens or the subscription's (``/v1/subscription``: limit, used, left, reset or expiry).
 - Command Code: what is left of the month's credits and the extra balance (``/alpha/billing/credits``), the 5-hour and
   weekly windows, and the plan (``/alpha/billing/subscriptions``) that gives the month's total and when it renews.
+- AnyRouter: the USD balance (``/api/v1/credits``): what is left of the plan's monthly credit and when it expires, the
+  top-up balance, and the free requests of the day when it counts them; the plan's name comes from ``/api/v1/me``.
 - Venice: USD, DIEM and included-credit balances, plan, next DIEM reset and limits per model
   (``/api_keys/rate_limits``, an inference key is enough).
 - OpenCode Go: what has been used of the 5-hour, weekly and monthly windows and when they reset. Its API
@@ -47,17 +49,17 @@ import sqlite3
 import sys
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 log = logging.getLogger("hermes_dashboard_plugin_pedila")
 
-PLUGIN_VERSION = "1.9.0"
+PLUGIN_VERSION = "1.10.0"
 NAMES = {"openrouter": "OpenRouter", "venice": "Venice", "opencode-go": "OpenCode Go", "opencode-zen": "OpenCode Zen",
-         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code"}
-ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode"]
+         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code", "anyrouter": "AnyRouter"}
+ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode", "anyrouter"]
 # The longest one reading takes, with all its queries (the ones left come out as "took too long"): Pedila waits 30 s.
 BUILD_BUDGET_SECONDS = 20
 REQUEST_SECONDS = 10
@@ -151,6 +153,8 @@ def kind_of(base_url: str) -> Optional[str]:
         return "apinex"
     if host == "commandcode.ai" or host.endswith(".commandcode.ai"):
         return "commandcode"
+    if host == "anyrouter.dev" or host.endswith(".anyrouter.dev"):  # (anyrouter.top is another service)
+        return "anyrouter"
     return None
 
 
@@ -754,6 +758,70 @@ def fetch_commandcode(client, e: dict) -> dict:
     return {"plan": plan_id, "plan_name": plan_name, "left": left, "total": total, "extra": extra, "windows": windows}
 
 
+# ── AnyRouter ───────────────────────────────────────────────────────────────────────────────────
+
+# Free requests that are only the trial of an account that never topped up (5 a period): not worth a window.
+ANYROUTER_TRIAL = 5
+ANYROUTER_UNLIMITED_PLANS = ("pro", "max")  # (their free requests have no daily limit, so the answer has no ``free_requests``)
+
+
+def _next_utc_midnight(now: Optional[datetime] = None) -> str:
+    d = (now or datetime.now(UTC)).astimezone(UTC)
+    return (d.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+
+
+def fetch_anyrouter(client, e: dict) -> dict:
+    u = urlparse(e["base"])
+    base = f"{u.scheme}://{u.netloc}/api/v1"  # (a custom provider in Hermes: its chats go under /api/v1 too)
+    try:
+        body = _get(client, f"{base}/credits", e["key"])
+    except _Fail as f:
+        if "isn't valid" in str(f):
+            raise _Fail("the key isn't valid or doesn't have the Credits permission") from None
+        raise
+    balance = _num(body.get("balance"))
+    if balance is None:
+        raise _Fail("unreadable answer from the provider")
+    balance = max(0.0, balance)
+    extra = max(0.0, _num(body.get("topup_balance")) or 0.0) + max(0.0, _num(body.get("bought_credit")) or 0.0)
+    # The plan's monthly credit: from its lots (what was granted and what is left); without lots, what is left of it.
+    lots = [x for x in body.get("plan_credit_lots") or [] if isinstance(x, dict) and x.get("source") == "plan_monthly"]
+    amount = sum(max(0.0, _num(x.get("amount")) or 0.0) for x in lots)
+    left = sum(max(0.0, _num(x.get("remaining")) or 0.0) for x in lots)
+    ends = [d for d in (_when_dt(x.get("expires_at")) for x in lots) if d]
+    nxt = _dict(body.get("next_expiry"))
+    resets = _iso(nxt.get("at")) or (min(ends).isoformat() if ends else None)
+    windows: list[dict[str, Any]] = []
+    if lots and amount > 0:
+        used = max(0.0, amount - left)
+        windows.append({"id": "monthly", "percent": min(100.0, used / amount * 100), "resets_at": resets, "hours": None,
+                        "used": used, "limit": amount, "unit": "usd"})
+    elif not lots and (_num(body.get("plan_credit")) or 0) > 0:
+        windows.append({"id": "monthly", "percent": 0.0, "resets_at": resets, "hours": None,
+                        "used": 0.0, "limit": _num(body.get("plan_credit")), "unit": "usd"})
+    # The plan's name (it also has the account's email and name: only the plan is kept). If it can't be read, go on without it.
+    plan = None
+    try:
+        p = _get(client, f"{base}/me", e["key"]).get("plan")
+        plan = p.strip().lower()[:20] if isinstance(p, str) and p.strip() else None
+    except _Fail:
+        pass
+    # The free requests of the period: a real window only with a top-up (2,000 a day on Free, 10,000 on Go); the 5 of an
+    # account that never topped up are a trial.
+    fr = _dict(body.get("free_requests"))
+    fr_left, fr_limit = _num(fr.get("remaining")), _num(fr.get("limit"))
+    trial = None
+    if fr_left is not None and fr_limit is not None and fr_limit > 0:
+        if fr_limit > ANYROUTER_TRIAL:
+            used = max(0.0, fr_limit - fr_left)
+            windows.append({"id": "daily", "percent": min(100.0, used / fr_limit * 100), "resets_at": _next_utc_midnight(), "hours": 24,
+                               "used": used, "limit": fr_limit, "unit": "requests"})
+        else:
+            trial = {"remaining": max(0.0, fr_left), "limit": fr_limit}
+    return {"plan": plan, "balance": balance, "extra": extra, "has_plan": bool(lots) or (_num(body.get("plan_credit")) or 0) > 0,
+            "free_unlimited": not fr and plan in ANYROUTER_UNLIMITED_PLANS, "trial": trial, "windows": windows}
+
+
 # ── OpenCode Go: public catalog of models (price per million tokens and monthly limit) ─────────────
 
 def norm_model(name: Any) -> str:
@@ -1096,7 +1164,7 @@ def go_decimals(accounts: list[dict], rows: list[dict], catalog: Optional[dict],
 
 FETCHERS = {"openrouter": fetch_openrouter, "venice": fetch_venice, "opencode-go": fetch_opencode_go,
             "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter,
-            "apinex": fetch_apinex, "commandcode": fetch_commandcode}
+            "apinex": fetch_apinex, "commandcode": fetch_commandcode, "anyrouter": fetch_anyrouter}
 
 
 # ── What Hermes spent, from its own records ─────────────────────────────────────────────────────

@@ -111,6 +111,14 @@ export function quotaTotal(p, observe = () => null, now = Date.now()) {
     out.warn = all !== null && !(all > 0)
     if (!p.windows.some(w => w.id === 'monthly')) { return out }
   }
+  if (p.kind === 'anyrouter') {
+    // The day's free requests (with a top-up) are what stops you first; without them, the plan's month. Neither: only the balance.
+    out.text = left(p.balance, usd(p.balance))
+    out.warn = some(p.balance) && !(p.balance > 0)
+    const w = p.windows.find(x => x.id === 'daily') || p.windows.find(x => x.id === 'monthly')
+    if (w) { out.pct = usedOf(w) }
+    return out
+  }
   if (p.kind === 'deepseek') {
     // With balances in two currencies, the one with the most left (a yuan is about a seventh of a dollar).
     const worth = (b, n) => (b.currency === 'CNY' ? n / 7 : n)

@@ -351,6 +351,11 @@ test("picker: a plan is a subscription, never a pay-as-you-go API with a spendin
   const cc = modelProvider({ slug: 'commandcode', name: 'Command Code', api_url: 'https://api.commandcode.ai/provider/v1', models: ['glm-5.3'] })
   assert.equal(cc.plan, true)
   assert.equal(costOf(cc, cc.models[0]), 'plan')
+  // AnyRouter is pay-as-you-go (not a plan), but a model that Hermes prices at zero is free.
+  const ar = modelProvider({ slug: 'anyrouter', name: 'AnyRouter', api_url: 'https://anyrouter.dev/api/v1', models: ['gpt-5.6', 'some-free-model', 'unpriced'],
+    pricing: { 'gpt-5.6': { input: '1.00', output: '8.00', free: false }, 'some-free-model': { input: '0', output: '0', free: true } } })
+  assert.deepEqual([ar.paid, ar.plan], ['anyrouter', false])
+  assert.deepEqual(ar.models.map(m => costOf(ar, m)), ['paid', 'free', 'paid'])
   // A subscription without a paid kind of its own (Codex, a Nous plan) is a plan by its windows.
   const codex = modelProvider({ slug: 'openai-codex', name: 'Codex', models: ['gpt-5.6'], usage: { windows: [{ label: 'Week', used_percent: 40 }] } })
   assert.equal(codex.plan, true)
