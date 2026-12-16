@@ -119,6 +119,15 @@ export function quotaTotal(p, observe = () => null, now = Date.now()) {
     if (w) { out.pct = usedOf(w) }
     return out
   }
+  if (p.kind === 'openscale') {
+    // An Unlimited plan has no token limit, so there's no total: that's what it says. Without one, the balance against the highest seen.
+    if (p.covered) { out.text = tr('no token limit'); return out }
+    out.text = left(p.balance, usd(p.balance))
+    out.warn = some(p.balance) && !(p.balance > 0)
+    const o = seen('balance', p.balance)
+    if (o && o.max > 0) { out.pct = o.pct }
+    return out
+  }
   if (p.kind === 'deepseek') {
     // With balances in two currencies, the one with the most left (a yuan is about a seventh of a dollar).
     const worth = (b, n) => (b.currency === 'CNY' ? n / 7 : n)

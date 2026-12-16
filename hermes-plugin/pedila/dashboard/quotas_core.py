@@ -18,6 +18,8 @@ What it gives of each paid API with a key:
   weekly windows, and the plan (``/alpha/billing/subscriptions``) that gives the month's total and when it renews.
 - AnyRouter: the USD balance (``/api/v1/credits``): what is left of the plan's monthly credit and when it expires, the
   top-up balance, and the free requests of the day when it counts them; the plan's name comes from ``/api/v1/me``.
+- OpenScale: the USD balance, what was spent in 24 hours and whether the key is covered by an Unlimited plan, and the
+  requests and tokens of the last 30 days (``/api/cli/balance`` and ``/api/cli/usage``, what its own CLI asks for).
 - Venice: USD, DIEM and included-credit balances, plan, next DIEM reset and limits per model
   (``/api_keys/rate_limits``, an inference key is enough).
 - OpenCode Go: what has been used of the 5-hour, weekly and monthly windows and when they reset. Its API
@@ -56,10 +58,10 @@ from urllib.parse import urlparse
 
 log = logging.getLogger("hermes_dashboard_plugin_pedila")
 
-PLUGIN_VERSION = "1.10.0"
+PLUGIN_VERSION = "1.11.0"
 NAMES = {"openrouter": "OpenRouter", "venice": "Venice", "opencode-go": "OpenCode Go", "opencode-zen": "OpenCode Zen",
-         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code", "anyrouter": "AnyRouter"}
-ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode", "anyrouter"]
+         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code", "anyrouter": "AnyRouter", "openscale": "OpenScale"}
+ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode", "anyrouter", "openscale"]
 # The longest one reading takes, with all its queries (the ones left come out as "took too long"): Pedila waits 30 s.
 BUILD_BUDGET_SECONDS = 20
 REQUEST_SECONDS = 10
@@ -155,6 +157,8 @@ def kind_of(base_url: str) -> Optional[str]:
         return "commandcode"
     if host == "anyrouter.dev" or host.endswith(".anyrouter.dev"):  # (anyrouter.top is another service)
         return "anyrouter"
+    if host == "openscale.so" or host.endswith(".openscale.so"):
+        return "openscale"
     return None
 
 
@@ -822,6 +826,39 @@ def fetch_anyrouter(client, e: dict) -> dict:
             "free_unlimited": not fr and plan in ANYROUTER_UNLIMITED_PLANS, "trial": trial, "windows": windows}
 
 
+# ── OpenScale ───────────────────────────────────────────────────────────────────────────────────
+
+# Its API (api.openscale.so) has no balance: its own CLI reads it here, with the same key.
+OPENSCALE_ACCOUNT = "https://app.openscale.so/api/cli"
+# What an Unlimited plan covers: the other models spend the balance, and a plan key can't use them.
+OPENSCALE_PLAN_MODELS = ("deepseek/deepseek-v4.1-flash",)
+
+
+def fetch_openscale(client, e: dict) -> dict:
+    b = _get(client, f"{OPENSCALE_ACCOUNT}/balance", e["key"])
+    balance = _num(b.get("balanceUusd"))  # (millionths of a dollar)
+    if balance is None:
+        raise _Fail("unreadable answer from the provider")
+    spent, hours = _num(b.get("spent24hUusd")), _num(b.get("runwayHours"))
+    covered = b.get("planCovered") is True
+    out: dict[str, Any] = {
+        "balance": max(0.0, balance / 1e6), "spent_day": max(0.0, spent / 1e6) if spent is not None else None,
+        "hours_left": max(0.0, hours) if hours is not None else None,
+        "covered": covered, "plan_models": list(OPENSCALE_PLAN_MODELS) if covered else [], "usage": None,
+    }
+    # What was used in 30 days: without it, the balance is enough.
+    try:
+        u = _get(client, f"{OPENSCALE_ACCOUNT}/usage", e["key"])
+    except _Fail:
+        return out
+    t = _dict(u.get("tokens"))
+    parts = [n for n in (_num(t.get(k)) for k in ("input", "cached", "output")) if n is not None]
+    requests = _num(u.get("requests"))
+    if u.get("period") == "30d" and (parts or requests is not None):
+        out["usage"] = {"requests": requests, "tokens": sum(parts) if parts else None}
+    return out
+
+
 # ── OpenCode Go: public catalog of models (price per million tokens and monthly limit) ─────────────
 
 def norm_model(name: Any) -> str:
@@ -1164,7 +1201,8 @@ def go_decimals(accounts: list[dict], rows: list[dict], catalog: Optional[dict],
 
 FETCHERS = {"openrouter": fetch_openrouter, "venice": fetch_venice, "opencode-go": fetch_opencode_go,
             "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter,
-            "apinex": fetch_apinex, "commandcode": fetch_commandcode, "anyrouter": fetch_anyrouter}
+            "apinex": fetch_apinex, "commandcode": fetch_commandcode, "anyrouter": fetch_anyrouter,
+            "openscale": fetch_openscale}
 
 
 # ── What Hermes spent, from its own records ─────────────────────────────────────────────────────

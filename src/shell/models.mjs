@@ -31,6 +31,7 @@ const COST_WORDS = { local: 'local', free: 'free gratis', plan: 'plan', paid: 'p
  */
 export function costOf(pv, m) {
   if (pv.local) { return 'local' }
+  if (pv.planModels && pv.planModels.has(m.id)) { return 'plan' } // (known from its quota: it spends no balance)
   if (m.free === true) { return 'free' }
   if (m.free === false && m.price) { return pv.plan ? 'plan' : 'paid' }
   if (FREE_NAME.test(m.id) || FREE_NAME.test(m.name || '') || (pv.freeModels && pv.freeModels.has(m.id))) { return 'free' }

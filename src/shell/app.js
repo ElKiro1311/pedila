@@ -1177,12 +1177,18 @@ function showToastLine(text) {
 // ── Models ───────────────────────────────────────────────────────────────────────────────────
 /**
  * A provider as the picker shows it: with what Pedila's quota plugin knows on top of Hermes (Openference says
- * which of its models are free right now, and until when).
+ * which of its models are free right now, and until when; OpenScale, which one an Unlimited plan covers).
  */
 function withQuotaFacts(pv, conn) {
-  if (pv.paid !== 'openference') { return pv }
+  if (pv.paid !== 'openference' && pv.paid !== 'openscale') { return pv }
   const q = Q.data[conn]
   const provs = q && q.data && Array.isArray(q.data.providers) ? q.data.providers : []
+  if (pv.paid === 'openscale') {
+    // With several keys, the one Hermes is using: another one may be pay-as-you-go.
+    const mine = provs.filter(p => p.kind === 'openscale')
+    const p = mine.find(x => x.account && x.account.active) || mine[0]
+    return p && p.planModels && p.planModels.length ? { ...pv, planModels: new Set(p.planModels) } : pv
+  }
   const free = provs.filter(p => p.kind === 'openference' && Array.isArray(p.freeModels)).flatMap(p => p.freeModels)
   if (!free.length) { return pv }
   return { ...pv, freeModels: new Set(free.map(m => m.model)), freeUntil: new Map(free.filter(m => m.until).map(m => [m.model, m.until])) }
@@ -3432,12 +3438,12 @@ function panelLocalCard() {
     }))
 }
 
-// ── Quotas of the paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter) ──────────────────────────────────
+// ── Quotas of the paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter, OpenScale) ──────────────────────────────────
 // The "pedila" plugin reads them inside Hermes (the keys don't leave it). The card only appears if that
 // Hermes has one of those APIs: with the plugin, the ones that have a key; without it, a button to turn it
 // on if Hermes has any set. If not, nothing shows.
 const Q = { data: { local: null, server: null }, at: { local: 0, server: 0 }, loading: { local: false, server: false }, again: { local: false, server: false }, gen: { local: 0, server: 0 }, err: { local: '', server: '' }, login: { local: false, server: false }, note: { local: '', server: '' }, busy: { local: '', server: '' }, ask: { local: null, server: null }, installed: { local: false, server: false }, updated: { local: false, server: false }, updNote: { local: '', server: '' }, updAsk: { local: null, server: null }, restarted: { local: false, server: false }, host: { local: 0, server: 0 } }
-const QUOTA_NAMES = { openrouter: 'OpenRouter', venice: 'Venice', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', deepseek: 'DeepSeek', openference: 'Openference', orcarouter: 'OrcaRouter', apinex: 'APInex', commandcode: 'Command Code', anyrouter: 'AnyRouter' }
+const QUOTA_NAMES = { openrouter: 'OpenRouter', venice: 'Venice', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', deepseek: 'DeepSeek', openference: 'Openference', orcarouter: 'OrcaRouter', apinex: 'APInex', commandcode: 'Command Code', anyrouter: 'AnyRouter', openscale: 'OpenScale' }
 const RESET_NAMES = { daily: tr('daily'), weekly: tr('weekly'), monthly: tr('monthly') }
 const PLAN_NAMES = { go: 'Go', 'go-plus': 'Go Plus', 'go-teams': 'Go Teams' }
 
@@ -3909,6 +3915,22 @@ function quotaInfo(p, conn = S.active) {
     if (p.trial) { line(tr('Free requests: trial, {0} of {1}', kfmt(p.trial.remaining), kfmt(p.trial.limit))) }
     if (p.plan) { line(`Plan: ${p.plan.charAt(0).toUpperCase()}${p.plan.slice(1)}`) }
     if (!p.hasPlan && p.balance !== null && p.balance < 2) { line(tr('The free models need at least $2 of balance.'), 'warn') }
+  } else if (p.kind === 'openscale') {
+    // With an Unlimited plan, the key's model has no token limit and the balance is for a pay-as-you-go key.
+    if (p.covered) {
+      big(tr('No token limit'), tr('Your OpenScale Unlimited plan covers this key: it spends no balance'))
+      if (p.planModels.length) { line(tr('The plan covers: {0}', p.planModels.map(m => modelName(m)).join(', '))) }
+      if (p.balance !== null) { line(tr('Balance for the other models (with a pay-as-you-go key): {0}', usd(p.balance))) }
+    } else {
+      big(usd(p.balance), tr('Balance you have left on OpenScale'))
+      const o = observedUse(peakKey(p, conn) + 'balance', p.balance)
+      if (o && o.max > 0) { metric({ label: tr('Balance'), value: usd(p.balance), pct: o.pct, note: sinceText(o, usd) }) }
+      if (p.hoursLeft !== null && p.spentDay > 0) { line(tr('At the pace of the last 24 hours, it lasts {0} more', span(p.hoursLeft * 3600e3))) }
+    }
+    if (p.spentDay !== null && (p.spentDay > 0 || !p.covered)) { line(tr('Spent in 24 hours: {0}', usd(p.spentDay))) }
+    const used = [p.usage.requests !== null ? tr('{0} requests', kfmt(p.usage.requests)) : '', p.usage.tokens !== null ? tr('{0} tokens', kfmt(p.usage.tokens)) : ''].filter(Boolean)
+    if (used.length) { line(`${tr('Last 30 days')}: ${used.join(' · ')}`) }
+    if (!p.covered && p.balance !== null && !(p.balance > 0)) { line(tr("No balance: OpenScale doesn't answer until you top up."), 'warn') }
   } else if (p.kind === 'apinex') {
     const t = p.tokens
     const sub = t && t.mode === 'subscription'
@@ -4067,7 +4089,7 @@ function quotaUpdateRow(conn, q) {
       el('div', { class: 'q-actions' }, el('button', { class: 'btn-primary', text: busy === 'restarting' ? tr('Restarting Hermes…') : tr('Restart Hermes now'), disabled: Boolean(busy), onclick: () => restartForQuotas(conn) })))
   }
   if (notice === 'ask') { return scanQuestion(conn, ask, () => updateQuotas(conn, true), () => { Q.updAsk[conn] = null }) }
-  const parts = [el('p', { class: 'small', text: tr("There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex, Command Code and AnyRouter.") })]
+  const parts = [el('p', { class: 'small', text: tr("There's a new quotas plugin: it shows which models you've used with each API, with each key and on your local AI, and it also reads DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter and OpenScale.") })]
   // When loading a plugin, a Hermes with username and password and no fixed "secret" closes its web
   // sessions.
   if (conn === 'server') { parts.push(el('p', { class: 'muted small', text: tr("Careful: when it changes it, the server's Hermes may close its web sessions (Pedila's too) and you'll have to sign in again once.") })) }

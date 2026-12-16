@@ -29,12 +29,12 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
 // The Hermes plugin that reads the quotas (the hermes-plugin/pedila folder of this repository).
 const QUOTA_PLUGIN = 'pedila'
 const QUOTA_PLUGIN_SOURCE = 'ElKiro1311/pedila/hermes-plugin/pedila'
-const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter', 'apinex', 'commandcode', 'anyrouter']
-// The plugin version this Pedila knows how to show in full (1.10.0: AnyRouter; 1.9.0: Command Code; 1.8.0: APInex; 1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
+const QUOTA_KINDS = ['openrouter', 'venice', 'opencode-go', 'opencode-zen', 'deepseek', 'openference', 'orcarouter', 'apinex', 'commandcode', 'anyrouter', 'openscale']
+// The plugin version this Pedila knows how to show in full (1.11.0: OpenScale; 1.10.0: AnyRouter; 1.9.0: Command Code; 1.8.0: APInex; 1.7.0: OrcaRouter; 1.6.0: the local AI's models; 1.5.0: what each key has used;
 // 1.4.0: the models used with each API; 1.3.0: DeepSeek and Openference; 1.2.0: every key of a provider, and OpenCode
 // Go with decimals). With an earlier one, updating it is offered. From 1.2.0 on its calculation reloads by itself
 // (without restarting Hermes).
-const QUOTA_PLUGIN_WANT = '1.10.0'
+const QUOTA_PLUGIN_WANT = '1.11.0'
 const QUOTA_PLANS = ['go', 'go-teams', 'go-plus']
 const INSTALL_TIMEOUT = 180000
 
@@ -52,6 +52,7 @@ function paidKindOf(u) {
     if (h === 'apinex.bond' || h.endsWith('.apinex.bond')) { return 'apinex' }
     if (h === 'commandcode.ai' || h.endsWith('.commandcode.ai')) { return 'commandcode' }
     if (p.protocol === 'https:' && (h === 'anyrouter.dev' || h.endsWith('.anyrouter.dev'))) { return 'anyrouter' } // (anyrouter.top is another service)
+    if (p.protocol === 'https:' && (h === 'openscale.so' || h.endsWith('.openscale.so'))) { return 'openscale' }
   } catch {}
   return null
 }
@@ -163,6 +164,15 @@ function quotaData(j) {
             id: cut(str(w.id), 20), percent: Math.max(0, Math.min(100, num(w.percent))), resetsAt: isoOf(w.resets_at), hours: num(w.hours),
             used: count(w.used), limit: count(w.limit), unit: w.unit === 'requests' ? 'requests' : 'usd'
           }))
+      })
+    } else if (p.kind === 'openscale') {
+      const count = v => (num(v) === null ? null : Math.max(0, num(v)))
+      const u = p.usage && typeof p.usage === 'object' ? p.usage : {}
+      Object.assign(o, {
+        balance: count(p.balance), spentDay: count(p.spent_day), hoursLeft: count(p.hours_left), covered: p.covered === true,
+        // The models an Unlimited plan covers (the picker marks them as "Plan").
+        planModels: (p.covered === true && Array.isArray(p.plan_models) ? p.plan_models : []).filter(m => typeof m === 'string' && m && m.length <= 200).slice(0, 12),
+        usage: { requests: count(u.requests), tokens: count(u.tokens) }
       })
     } else if (p.kind === 'apinex') {
       const count = v => (num(v) === null ? null : Math.max(0, num(v)))
@@ -1192,7 +1202,7 @@ class Connection extends EventEmitter {
   }
 
   /**
-   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter), read by the "pedila" plugin that
+   * What's left of this Hermes's paid APIs (OpenRouter, Venice, OpenCode, DeepSeek, Openference, OrcaRouter, APInex, Command Code, AnyRouter, OpenScale), read by the "pedila" plugin that
    * runs inside Hermes: the keys don't leave it, only numbers arrive.
    * { state: 'ok', data } · { state: 'missing' } if the plugin isn't there (or isn't turned on).
    */

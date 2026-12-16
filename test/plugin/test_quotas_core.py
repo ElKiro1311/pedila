@@ -1193,6 +1193,53 @@ class NewProviders(unittest.TestCase):
             with self.assertRaises(core._Fail):
                 self.ar(bad, None)
 
+    # OpenScale's real answers (2026-12-16): a key of an Unlimited plan, with the account's $1 of trial.
+    OS_BALANCE = {"balanceUusd": 1000000, "spent24hUusd": 0, "runwayHours": None, "planCovered": True}
+    OS_USAGE = {"period": "30d", "from": "2026-11-17", "requests": 141, "costUusd": 0, "tokens": {"input": 1814846, "cached": 8686080, "output": 171021},
+                "models": [{"model": "deepseek/deepseek-v4.1-flash", "tokens": 10671947}]}
+
+    def osc(self, balance, usage, base="https://api.openscale.so/v1"):
+        routes = {"https://app.openscale.so/api/cli/balance": balance, "https://app.openscale.so/api/cli/usage": usage}
+        return core.fetch_openscale(self.client({u: r for u, r in routes.items() if r is not None}), {"base": base, "key": "sk-openscale-key-of-the-test"})
+
+    def test_openscale_addresses(self):
+        for url, kind in (("https://api.openscale.so/v1", "openscale"), ("https://api.openscale.so/anthropic", "openscale"), ("https://openscale.so/v1", "openscale"),
+                          ("http://api.openscale.so/v1", None), ("https://api.openscale.so.evil.example/v1", None), ("https://notopenscale.so/v1", None)):
+            self.assertEqual(core.kind_of(url), kind, url)
+        self.assertIs(core.FETCHERS["openscale"], core.fetch_openscale)
+        self.assertEqual(core.NAMES["openscale"], "OpenScale")
+        self.assertIn("openscale", core.ORDER)
+        cfg = {"providers": {"openscale": {"api": "https://api.openscale.so/v1", "key_env": "OPENSCALE_API_KEY"}}}
+        self.assertEqual([(n, u) for n, u, _m, b in core._candidates(cfg) if not b], [("openscale", "https://api.openscale.so/v1")])
+
+    def test_openscale_plan(self):
+        out = self.osc((200, self.OS_BALANCE), (200, self.OS_USAGE))
+        self.assertEqual(out, {"balance": 1.0, "spent_day": 0.0, "hours_left": None, "covered": True, "plan_models": ["deepseek/deepseek-v4.1-flash"],
+                               "usage": {"requests": 141.0, "tokens": 10671947.0}})
+        # The key only goes to OpenScale's own address, whatever the one Hermes has.
+        self.assertEqual([u for u, _h in self.calls], ["https://app.openscale.so/api/cli/balance", "https://app.openscale.so/api/cli/usage"])
+        self.assertTrue(all(h["Authorization"] == "Bearer sk-openscale-key-of-the-test" for _u, h in self.calls))
+        self.assertNotIn("sk-openscale", str(out))
+
+    def test_openscale_pay_as_you_go(self):
+        out = self.osc((200, {"balanceUusd": 7250000, "spent24hUusd": 1500000, "runwayHours": 116, "planCovered": False}), (500, {}))
+        self.assertEqual(out, {"balance": 7.25, "spent_day": 1.5, "hours_left": 116.0, "covered": False, "plan_models": [], "usage": None})
+        # An overdrawn balance is nothing left; only a true "planCovered" is a plan.
+        out = self.osc((200, {"balanceUusd": -3000, "planCovered": "yes"}), None)
+        self.assertEqual((out["balance"], out["spent_day"], out["covered"]), (0.0, None, False))
+
+    def test_openscale_odd_usage_goes_on(self):
+        for usage in ((401, {}), (200, ["odd"]), (200, {"period": "30d"}), (200, {"period": "7d", "requests": 3}), (200, ValueError("no json")), None):
+            out = self.osc((200, self.OS_BALANCE), usage)
+            self.assertEqual((out["balance"], out["usage"]), (1.0, None), usage)
+        self.assertEqual(self.osc((200, self.OS_BALANCE), (200, {"period": "30d", "requests": 3, "tokens": "x"}))["usage"], {"requests": 3.0, "tokens": None})
+
+    def test_openscale_bad_key_or_answer(self):
+        for bad in ((401, {}), (404, {}), (500, {}), (200, {}), (200, {"balanceUusd": "x"}), (200, ValueError("no json"))):
+            with self.assertRaises(core._Fail) as err:
+                self.osc(bad, (200, self.OS_USAGE))
+            self.assertNotIn("sk-openscale", str(err.exception))
+
     def test_deepseek(self):
         url = "https://api.deepseek.com/user/balance"
         e = {"base": "https://api.deepseek.com/v1", "key": "sk-deepseek-key"}

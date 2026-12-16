@@ -356,6 +356,12 @@ test("picker: a plan is a subscription, never a pay-as-you-go API with a spendin
     pricing: { 'gpt-5.6': { input: '1.00', output: '8.00', free: false }, 'some-free-model': { input: '0', output: '0', free: true } } })
   assert.deepEqual([ar.paid, ar.plan], ['anyrouter', false])
   assert.deepEqual(ar.models.map(m => costOf(ar, m)), ['paid', 'free', 'paid'])
+  // OpenScale is pay-as-you-go unless its quota says that an Unlimited plan covers the key: then only the plan's model is "plan".
+  const os = modelProvider({ slug: 'openscale', name: 'OpenScale', api_url: 'https://api.openscale.so/v1', models: ['deepseek/deepseek-v4.1-flash', 'z-ai/glm-5.3-flash'],
+    pricing: { 'deepseek/deepseek-v4.1-flash': { input: '0.06', output: '0.24', free: false } } })
+  assert.deepEqual([os.paid, os.plan], ['openscale', false])
+  assert.deepEqual(os.models.map(m => costOf(os, m)), ['paid', 'paid'])
+  assert.deepEqual(os.models.map(m => costOf({ ...os, planModels: new Set(['deepseek/deepseek-v4.1-flash']) }, m)), ['plan', 'paid'])
   // A subscription without a paid kind of its own (Codex, a Nous plan) is a plan by its windows.
   const codex = modelProvider({ slug: 'openai-codex', name: 'Codex', models: ['gpt-5.6'], usage: { windows: [{ label: 'Week', used_percent: 40 }] } })
   assert.equal(codex.plan, true)

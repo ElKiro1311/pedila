@@ -36,6 +36,10 @@ test('quotas: which paid API each address is', () => {
   assert.equal(paidKindOf('https://api.anyrouter.top/v1'), null)
   assert.equal(paidKindOf('https://anyrouter.dev.evil.example/v1'), null)
   assert.equal(paidKindOf('https://notanyrouter.dev/v1'), null)
+  assert.equal(paidKindOf('https://api.openscale.so/v1'), 'openscale')
+  assert.equal(paidKindOf('http://api.openscale.so/v1'), null) // only over https
+  assert.equal(paidKindOf('https://api.openscale.so.evil.example/v1'), null)
+  assert.equal(paidKindOf('https://notopenscale.so/v1'), null)
   assert.equal(paidKindOf(''), null)
 })
 
@@ -122,12 +126,27 @@ test("quotas: AnyRouter's answer (plugin 1.10.0)", () => {
   assert.deepEqual([free.balance, free.extra, free.hasPlan, free.trial, free.windows.length], [0, 0, false, { remaining: 5, limit: 5 }, 0])
   assert.deepEqual([top.extra, top.trial, top.windows.map(w => [w.id, w.unit])], [10, null, [['monthly', 'usd'], ['daily', 'requests']]])
   assert.equal(bad.ok, false)
-  assert.equal(QUOTA_PLUGIN_WANT, '1.10.0')
   // 1.10.0 is newer than 1.9.0 (numbers, not text).
   assert.equal(quotaPluginOutdated('1.9.0'), true)
-  assert.equal(quotaPluginOutdated('1.10.0'), false)
-  assert.equal(quotaPluginOutdated('1.11.0'), false)
   assert.equal(quotaPluginOutdated('1.9.9'), true)
+  assert.equal(quotaPluginOutdated('1.10.0'), true) // (1.11.0 added OpenScale)
+})
+
+test("quotas: OpenScale's answer (plugin 1.11.0)", () => {
+  const d = quotaData({ plugin: 'pedila', version: '1.11.0', providers: [
+    { kind: 'openscale', name: 'OpenScale', ok: true, balance: 1, spent_day: 0, hours_left: null, covered: true, plan_models: ['deepseek/deepseek-v4.1-flash', 3, ''], usage: { requests: 141, tokens: 10671947 } },
+    { kind: 'openscale', name: 'OpenScale', ok: true, balance: 7.25, spent_day: 1.5, hours_left: 116, covered: false, plan_models: ['x'], usage: null },
+    { kind: 'openscale', name: 'OpenScale', ok: true, balance: 'x', covered: 'yes', plan_models: 'x' },
+    { kind: 'openscale', name: 'OpenScale', ok: false, error: "the key isn't valid or isn't allowed to see this" }
+  ] })
+  const of = p => [p.balance, p.spentDay, p.hoursLeft, p.covered, p.planModels, p.usage]
+  const [plan, payg, odd, bad] = d.providers
+  assert.deepEqual(of(plan), [1, 0, null, true, ['deepseek/deepseek-v4.1-flash'], { requests: 141, tokens: 10671947 }])
+  assert.deepEqual(of(payg), [7.25, 1.5, 116, false, [], { requests: null, tokens: null }])
+  assert.deepEqual(of(odd), [null, null, null, false, [], { requests: null, tokens: null }])
+  assert.equal(bad.ok, false)
+  assert.equal(QUOTA_PLUGIN_WANT, '1.11.0')
+  assert.equal(quotaPluginOutdated('1.11.0'), false)
 })
 
 test("quotas: Hermes's own providers, which come without an address", () => {
@@ -255,6 +274,14 @@ test("quotas: the simple view's figure (how much of the total has been used)", a
   assert.deepEqual(ar([w('daily', 100)], { balance: 0 }), [100, 'no balance', true, null])
   assert.deepEqual(ar([], { balance: 0 }), [null, 'no balance', true, null])
   assert.deepEqual(ar([], { balance: null }), [null, '—', false, null])
+
+  // OpenScale: an Unlimited plan has no total and never warns, whatever the balance; without one, the balance against the highest seen.
+  const os = more => full({ kind: 'openscale', balance: 1, covered: false, ...more })
+  assert.deepEqual(os({ covered: true }), [null, 'no token limit', false, null])
+  assert.deepEqual(os({ covered: true, balance: 0 }), [null, 'no token limit', false, null])
+  assert.deepEqual(os({}).slice(1), ['$1.00 left', false, null])
+  assert.deepEqual(os({ balance: 0 }).slice(1), ['no balance', true, null])
+  assert.deepEqual(os({ balance: null }), [null, '—', false, null])
 
   // Venice: its two balances together, against the highest Pedila has seen; with neither, the day's DIEM.
   const ve = more => full({ kind: 'venice', usd: null, bundled: null, diem: null, nextEpoch: 'x', access: true, ...more })
@@ -487,8 +514,10 @@ test('quotas: does the plugin have to be updated?', () => {
   assert.equal(quotaPluginOutdated('1.8.0'), true)
   assert.equal(quotaPluginOutdated('1.9.0'), true)
   assert.equal(quotaPluginOutdated('1.9.1'), true)
-  assert.equal(quotaPluginOutdated('1.10.0'), false)
-  assert.equal(quotaPluginOutdated('1.10.1'), false)
+  assert.equal(quotaPluginOutdated('1.10.0'), true)
+  assert.equal(quotaPluginOutdated('1.10.1'), true)
+  assert.equal(quotaPluginOutdated('1.11.0'), false)
+  assert.equal(quotaPluginOutdated('1.11.1'), false)
   assert.equal(quotaPluginOutdated('2.0.0'), false)
 })
 
@@ -592,14 +621,14 @@ test("quotas: a plugin updated on disk but not loaded yet isn't offered again", 
   const Q = 'GET /api/plugins/pedila/cuotas'
   const D = 'GET plugins'
   const ask = async routes => { const h = fakeHermes(routes); const r = await h.c.quotas(); return [r.outdated, r.onDisk, r.restart, h.calls.length] }
-  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.10.0') }), [true, '1.10.0', true, 2])
+  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.11.0') }), [true, '1.11.0', true, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.0.1') }), [true, '1.0.1', false, 2])
   // Not being able to know is taken as "not updated"; up to date, it isn't even asked.
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: { status: 401 } }), [true, '', false, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0') }), [true, '', false, 2])
-  assert.deepEqual(await ask({ [Q]: answer('1.10.0') }), [false, '', false, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.11.0') }), [false, '', false, 1])
   // Up to date in what reloads by itself, but with the fixed part from before.
-  assert.deepEqual(await ask({ [Q]: answer('1.10.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.11.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
 })
 
 test('quotas: what the card says about the plugin', async () => {
