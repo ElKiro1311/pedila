@@ -40,6 +40,11 @@ test('quotas: which paid API each address is', () => {
   assert.equal(paidKindOf('http://api.openscale.so/v1'), null) // only over https
   assert.equal(paidKindOf('https://api.openscale.so.evil.example/v1'), null)
   assert.equal(paidKindOf('https://notopenscale.so/v1'), null)
+  assert.equal(paidKindOf('https://api.refuseless.com/v1'), 'refuseless')
+  assert.equal(paidKindOf('https://refuseless.com/v1'), 'refuseless')
+  assert.equal(paidKindOf('http://api.refuseless.com/v1'), null) // only over https
+  assert.equal(paidKindOf('https://refuseless.com.evil.net/v1'), null)
+  assert.equal(paidKindOf('https://notrefuseless.com/v1'), null)
   assert.equal(paidKindOf(''), null)
 })
 
@@ -145,8 +150,26 @@ test("quotas: OpenScale's answer (plugin 1.11.0)", () => {
   assert.deepEqual(of(payg), [7.25, 1.5, 116, false, [], { requests: null, tokens: null }])
   assert.deepEqual(of(odd), [null, null, null, false, [], { requests: null, tokens: null }])
   assert.equal(bad.ok, false)
-  assert.equal(QUOTA_PLUGIN_WANT, '1.11.0')
-  assert.equal(quotaPluginOutdated('1.11.0'), false)
+  assert.equal(QUOTA_PLUGIN_WANT, '1.12.0')
+  assert.equal(quotaPluginOutdated('1.12.0'), false)
+})
+
+test("quotas: Refuseless's answer (plugin 1.12.0)", () => {
+  const d = quotaData({ plugin: 'pedila', version: '1.12.0', providers: [
+    { kind: 'refuseless', name: 'Refuseless', ok: true, balance: 42.5, reserved: 1.2, available: 41.3, key_limit: 10, key_spent: 3.184211, key_spent_30d: 1.5 },
+    { kind: 'refuseless', name: 'Refuseless', ok: true, balance: 0, reserved: 0, available: 0, key_limit: 0, key_spent: 0, key_spent_30d: null },
+    { kind: 'refuseless', name: 'Refuseless', ok: true, balance: 'x', key_limit: 'x', reserved: -2, available: null, key_spent: 'y' },
+    { kind: 'refuseless', name: 'Refuseless', ok: false, error: "the key isn't valid or isn't allowed to see this" }
+  ] })
+  const of = p => [p.balance, p.reserved, p.available, p.keyLimit, p.keySpent, p.keySpent30d]
+  const [normal, zero, odd, bad] = d.providers
+  assert.deepEqual(of(normal), [42.5, 1.2, 41.3, 10, 3.184211, 1.5])
+  assert.deepEqual(of(zero), [0, 0, 0, 0, 0, null])
+  assert.deepEqual(of(odd), [null, 0, null, null, null, null])
+  assert.equal(bad.ok, false)
+  assert.equal(QUOTA_PLUGIN_WANT, '1.12.0')
+  assert.equal(quotaPluginOutdated('1.11.0'), true)
+  assert.equal(quotaPluginOutdated('1.12.0'), false)
 })
 
 test("quotas: Hermes's own providers, which come without an address", () => {
@@ -282,6 +305,12 @@ test("quotas: the simple view's figure (how much of the total has been used)", a
   assert.deepEqual(os({}).slice(1), ['$1.00 left', false, null])
   assert.deepEqual(os({ balance: 0 }).slice(1), ['no balance', true, null])
   assert.deepEqual(os({ balance: null }), [null, '—', false, null])
+
+  // Refuseless: a balance without its total, against the highest seen; no balance warns.
+  const rf = more => full({ kind: 'refuseless', balance: 42.5, ...more })
+  assert.deepEqual(rf({}).slice(1), ['$42.50 left', false, null])
+  assert.deepEqual(rf({ balance: 0 }).slice(1), ['no balance', true, null])
+  assert.deepEqual(rf({ balance: null }), [null, '—', false, null])
 
   // Venice: its two balances together, against the highest Pedila has seen; with neither, the day's DIEM.
   const ve = more => full({ kind: 'venice', usd: null, bundled: null, diem: null, nextEpoch: 'x', access: true, ...more })
@@ -516,8 +545,10 @@ test('quotas: does the plugin have to be updated?', () => {
   assert.equal(quotaPluginOutdated('1.9.1'), true)
   assert.equal(quotaPluginOutdated('1.10.0'), true)
   assert.equal(quotaPluginOutdated('1.10.1'), true)
-  assert.equal(quotaPluginOutdated('1.11.0'), false)
-  assert.equal(quotaPluginOutdated('1.11.1'), false)
+  assert.equal(quotaPluginOutdated('1.11.0'), true)
+  assert.equal(quotaPluginOutdated('1.11.1'), true)
+  assert.equal(quotaPluginOutdated('1.12.0'), false)
+  assert.equal(quotaPluginOutdated('1.12.1'), false)
   assert.equal(quotaPluginOutdated('2.0.0'), false)
 })
 
@@ -621,14 +652,67 @@ test("quotas: a plugin updated on disk but not loaded yet isn't offered again", 
   const Q = 'GET /api/plugins/pedila/cuotas'
   const D = 'GET plugins'
   const ask = async routes => { const h = fakeHermes(routes); const r = await h.c.quotas(); return [r.outdated, r.onDisk, r.restart, h.calls.length] }
-  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.11.0') }), [true, '1.11.0', true, 2])
+  assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.12.0') }), [true, '1.12.0', true, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: onDisk('1.0.1') }), [true, '1.0.1', false, 2])
   // Not being able to know is taken as "not updated"; up to date, it isn't even asked.
   assert.deepEqual(await ask({ [Q]: answer('1.0.0'), [D]: { status: 401 } }), [true, '', false, 2])
   assert.deepEqual(await ask({ [Q]: answer('1.0.0') }), [true, '', false, 2])
-  assert.deepEqual(await ask({ [Q]: answer('1.11.0') }), [false, '', false, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.12.0') }), [false, '', false, 1])
   // Up to date in what reloads by itself, but with the fixed part from before.
-  assert.deepEqual(await ask({ [Q]: answer('1.11.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
+  assert.deepEqual(await ask({ [Q]: answer('1.12.0', { shell: '1.2.0', shell_stale: true }) }), [false, '', true, 1])
+})
+
+test("quotas: what the advanced view shows of Refuseless", async () => {
+  const i18n = await import('../src/shell/i18n.mjs')
+  const { usd } = await import('../src/shell/fmt.mjs')
+  // The view's function lives in the screen's script, which needs a document: only that function is loaded.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'shell', 'app.js'), 'utf8')
+  const from = src.indexOf('function quotaInfo(')
+  const to = src.indexOf('\nfunction quotaBlock(', from)
+  assert.ok(from >= 0 && to > from)
+  const quotaInfo = new Function('tr', 'usd', 'kfmt', 'observedUse', 'peakKey', 'sinceText', 'span',
+    `${src.slice(from, to)}\nreturn quotaInfo`)(
+    i18n.tr, usd, n => String(n), () => ({ pct: 5, spent: 1, max: 50, since: 0, out: 0 }),
+    () => 'local:refuseless:', (o, f) => `spent ${f(o.spent)} of ${f(o.max)}`, ms => `${ms / 3600e3} h`
+  )
+  const p = more => ({ kind: 'refuseless', ok: true, name: 'Refuseless', balance: 41.3, reserved: 1.2, available: 41.3, keyLimit: 10, keySpent: 3.18, keySpent30d: 0.9, ...more })
+  const rows = info => info.rows.map(r => (r.metric ? `metric ${r.metric.label}: ${r.metric.value} (${r.metric.pct}%, ${r.metric.note})` : r.line))
+  try {
+    i18n.setLang('en')
+    const info = quotaInfo(p(), 'local')
+    assert.deepEqual(info.big, { text: '$41.30', title: 'Balance you have left on Refuseless' })
+    assert.deepEqual(rows(info), [
+      'metric Balance: $41.30 (5%, spent $1.00 of $50.00)',
+      'Held by requests in progress: $1.20',
+      'Key budget left: $10.00',
+      'Spent with this key: $0.900 in the last 30 days · $3.18 in total'
+    ])
+    // Without reservations, key budget or 30-day spending, those lines aren't there.
+    const zero = quotaInfo(p({ balance: 0, reserved: 0, keyLimit: null, keySpent: 0, keySpent30d: null }), 'local')
+    assert.deepEqual(rows(zero), [
+      'metric Balance: $0 (5%, spent $1.00 of $50.00)',
+      'Spent with this key: $0 in total',
+      'No balance: top up to keep using Refuseless. Some promotion models may still answer.'
+    ])
+    assert.equal(zero.rows[2].cls, 'warn')
+    // The owner reads it in Spanish.
+    i18n.setLang('es')
+    const es = quotaInfo(p(), 'local')
+    assert.deepEqual(es.big, { text: '$41.30', title: 'Saldo que te queda en Refuseless' })
+    assert.deepEqual(es.rows.slice(1).map(r => r.line), [
+      'Retenido por peticiones en marcha: $1.20',
+      'Presupuesto que le queda a la clave: $10.00',
+      'Gastado con esta clave: $0.900 en los últimos 30 días · $3.18 en total'
+    ])
+    assert.equal(quotaInfo(p({ balance: 0, keySpent: null, keySpent30d: null }), 'local').rows.at(-1).line, 'Sin saldo: recarga para seguir usando Refuseless. Algún modelo de promoción puede seguir respondiendo.')
+    // The simple view too: what's left, or no balance, and nothing else.
+    const { quotaTotal } = await import('../src/shell/quotas.mjs')
+    const simple = more => quotaTotal({ ok: true, kind: 'refuseless', balance: 41.3, ...more }, () => null)
+    assert.deepEqual([simple({}).pct, simple({}).text, simple({}).warn], [null, 'quedan $41.30', false])
+    assert.deepEqual([simple({ balance: 0 }).text, simple({ balance: 0 }).warn], ['sin saldo', true])
+  } finally {
+    i18n.setLang('en')
+  }
 })
 
 test('quotas: what the card says about the plugin', async () => {

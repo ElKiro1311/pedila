@@ -20,6 +20,8 @@ What it gives of each paid API with a key:
   top-up balance, and the free requests of the day when it counts them; the plan's name comes from ``/api/v1/me``.
 - OpenScale: the USD balance, what was spent in 24 hours and whether the key is covered by an Unlimited plan, and the
   requests and tokens of the last 30 days (``/api/cli/balance`` and ``/api/cli/usage``, what its own CLI asks for).
+- Refuseless: the USD balance, what is held for requests in progress, what is available, the key's remaining budget
+  and what it spent (``/v1/credits``), and what it spent in the last 30 days (``/v1/credits?since=``).
 - Venice: USD, DIEM and included-credit balances, plan, next DIEM reset and limits per model
   (``/api_keys/rate_limits``, an inference key is enough).
 - OpenCode Go: what has been used of the 5-hour, weekly and monthly windows and when they reset. Its API
@@ -58,10 +60,10 @@ from urllib.parse import urlparse
 
 log = logging.getLogger("hermes_dashboard_plugin_pedila")
 
-PLUGIN_VERSION = "1.11.0"
+PLUGIN_VERSION = "1.12.0"
 NAMES = {"openrouter": "OpenRouter", "venice": "Venice", "opencode-go": "OpenCode Go", "opencode-zen": "OpenCode Zen",
-         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code", "anyrouter": "AnyRouter", "openscale": "OpenScale"}
-ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode", "anyrouter", "openscale"]
+         "deepseek": "DeepSeek", "openference": "Openference", "orcarouter": "OrcaRouter", "apinex": "APInex", "commandcode": "Command Code", "anyrouter": "AnyRouter", "openscale": "OpenScale", "refuseless": "Refuseless"}
+ORDER = ["openrouter", "venice", "opencode-go", "opencode-zen", "deepseek", "openference", "orcarouter", "apinex", "commandcode", "anyrouter", "openscale", "refuseless"]
 # The longest one reading takes, with all its queries (the ones left come out as "took too long"): Pedila waits 30 s.
 BUILD_BUDGET_SECONDS = 20
 REQUEST_SECONDS = 10
@@ -159,6 +161,8 @@ def kind_of(base_url: str) -> Optional[str]:
         return "anyrouter"
     if host == "openscale.so" or host.endswith(".openscale.so"):
         return "openscale"
+    if host == "refuseless.com" or host.endswith(".refuseless.com"):
+        return "refuseless"
     return None
 
 
@@ -859,6 +863,37 @@ def fetch_openscale(client, e: dict) -> dict:
     return out
 
 
+# ── Refuseless ───────────────────────────────────────────────────────────────────────────────────
+
+# The credits of the account and of this key, with the same key Hermes already uses.
+REFUSELESS_CREDITS = "https://api.refuseless.com/v1/credits"
+REFUSELESS_DAYS = 30
+
+
+def fetch_refuseless(client, e: dict) -> dict:
+    b = _get(client, REFUSELESS_CREDITS, e["key"])
+    balance = _num(b.get("balance"))
+    if balance is None:
+        raise _Fail("unreadable answer from the provider")
+
+    def count(v: Any) -> Optional[float]:
+        n = _num(v)
+        return max(0.0, n) if n is not None else None
+
+    out: dict[str, Any] = {
+        "balance": max(0.0, balance), "reserved": count(b.get("reserved")), "available": count(b.get("available")),
+        "key_limit": count(b.get("key_limit")), "key_spent": count(b.get("key_spent")), "key_spent_30d": None,
+    }
+    # What the key spent in the last 30 days: without it, the rest is enough.
+    try:
+        since = int(time.time()) - REFUSELESS_DAYS * 86400
+        s = _get(client, f"{REFUSELESS_CREDITS}?since={since}", e["key"])
+    except _Fail:
+        return out
+    out["key_spent_30d"] = count(s.get("key_spent"))
+    return out
+
+
 # ── OpenCode Go: public catalog of models (price per million tokens and monthly limit) ─────────────
 
 def norm_model(name: Any) -> str:
@@ -1202,7 +1237,7 @@ def go_decimals(accounts: list[dict], rows: list[dict], catalog: Optional[dict],
 FETCHERS = {"openrouter": fetch_openrouter, "venice": fetch_venice, "opencode-go": fetch_opencode_go,
             "deepseek": fetch_deepseek, "openference": fetch_openference, "orcarouter": fetch_orcarouter,
             "apinex": fetch_apinex, "commandcode": fetch_commandcode, "anyrouter": fetch_anyrouter,
-            "openscale": fetch_openscale}
+            "openscale": fetch_openscale, "refuseless": fetch_refuseless}
 
 
 # ── What Hermes spent, from its own records ─────────────────────────────────────────────────────

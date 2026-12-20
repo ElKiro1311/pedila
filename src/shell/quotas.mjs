@@ -128,6 +128,14 @@ export function quotaTotal(p, observe = () => null, now = Date.now()) {
     if (o && o.max > 0) { out.pct = o.pct }
     return out
   }
+  if (p.kind === 'refuseless') {
+    // A balance without its total: what's left, against the highest seen.
+    out.text = left(p.balance, usd(p.balance))
+    out.warn = some(p.balance) && !(p.balance > 0)
+    const o = seen('balance', p.balance)
+    if (o && o.max > 0) { out.pct = o.pct }
+    return out
+  }
   if (p.kind === 'deepseek') {
     // With balances in two currencies, the one with the most left (a yuan is about a seventh of a dollar).
     const worth = (b, n) => (b.currency === 'CNY' ? n / 7 : n)

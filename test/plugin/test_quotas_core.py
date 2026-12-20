@@ -1240,6 +1240,58 @@ class NewProviders(unittest.TestCase):
                 self.osc(bad, (200, self.OS_USAGE))
             self.assertNotIn("sk-openscale", str(err.exception))
 
+    # Refuseless's real answer shape (2026-12-19): account credit, what's held, what's available and the key's part.
+    RF_CREDITS = {"object": "credits", "balance": 42.5, "reserved": 1.2, "available": 41.3, "key_limit": None, "key_spent": 3.184211,
+                  "key_spent_since": None, "unit": "usd", "updated_at": 1793836800}
+    RF_SINCE = {"object": "credits", "balance": 42.5, "reserved": 1.2, "available": 41.3, "key_limit": None, "key_spent": 1.5,
+                "key_spent_since": 1791235200, "unit": "usd", "updated_at": 1793836800}
+
+    def rf(self, credits, recent, base="https://api.refuseless.com/v1"):
+        now = 1800000000
+        since = now - 30 * 86400
+        routes = {core.REFUSELESS_CREDITS: credits, f"{core.REFUSELESS_CREDITS}?since={since}": recent}
+        with mock.patch.object(core.time, "time", return_value=float(now)):
+            return core.fetch_refuseless(self.client({u: r for u, r in routes.items() if r is not None}), {"base": base, "key": "sk-refu...test"})
+
+    def test_refuseless_addresses(self):
+        for url, kind in (("https://api.refuseless.com/v1", "refuseless"), ("https://refuseless.com/v1", "refuseless"), ("https://api.refuseless.com/anthropic", "refuseless"),
+                          ("http://api.refuseless.com/v1", None), ("https://refuseless.com.evil.net/v1", None),
+                          ("https://api.refuseless.com.evil.net/v1", None), ("https://notrefuseless.com/v1", None)):
+            self.assertEqual(core.kind_of(url), kind, url)
+        self.assertIs(core.FETCHERS["refuseless"], core.fetch_refuseless)
+        self.assertEqual(core.NAMES["refuseless"], "Refuseless")
+        self.assertIn("refuseless", core.ORDER)
+        cfg = {"providers": {"refuseless": {"api": "https://api.refuseless.com/v1", "key_env": "REFUSELESS_API_KEY"}}}
+        self.assertEqual([(n, u) for n, u, _m, b in core._candidates(cfg) if not b], [("refuseless", "https://api.refuseless.com/v1")])
+
+    def test_refuseless_credits(self):
+        out = self.rf((200, self.RF_CREDITS), (200, self.RF_SINCE))
+        self.assertEqual(out, {"balance": 42.5, "reserved": 1.2, "available": 41.3, "key_limit": None, "key_spent": 3.184211, "key_spent_30d": 1.5})
+        # The key only goes to Refuseless's own address, whatever the one Hermes has.
+        since = 1800000000 - 30 * 86400
+        self.assertEqual([u for u, _h in self.calls], [core.REFUSELESS_CREDITS, f"{core.REFUSELESS_CREDITS}?since={since}"])
+        self.assertTrue(all(h["Authorization"] == "Bearer sk-refu...test" for _u, h in self.calls))
+        self.assertNotIn("sk-refu...test", str(out))
+
+    def test_refuseless_zero_and_odd(self):
+        zero = {**self.RF_CREDITS, "balance": 0, "reserved": 0, "available": 0, "key_limit": 10, "key_spent": 0}
+        out = self.rf((200, zero), (200, {"key_spent": 0}))
+        self.assertEqual(out, {"balance": 0.0, "reserved": 0.0, "available": 0.0, "key_limit": 10.0, "key_spent": 0.0, "key_spent_30d": 0.0})
+        odd = {"balance": -3, "reserved": -1, "available": "x", "key_limit": "y", "key_spent": None}
+        out = self.rf((200, odd), (200, {"key_spent": "z"}))
+        self.assertEqual(out, {"balance": 0.0, "reserved": 0.0, "available": None, "key_limit": None, "key_spent": None, "key_spent_30d": None})
+
+    def test_refuseless_without_the_second_read(self):
+        for recent in ((401, {}), (429, {}), (500, {}), (200, {}), (200, {"key_spent": "x"}), (200, ValueError("no json")), None):
+            out = self.rf((200, self.RF_CREDITS), recent)
+            self.assertEqual(out, {"balance": 42.5, "reserved": 1.2, "available": 41.3, "key_limit": None, "key_spent": 3.184211, "key_spent_30d": None}, recent)
+
+    def test_refuseless_bad_key_or_answer(self):
+        for bad in ((401, {}), (403, {}), (429, {}), (503, {}), (500, {}), (200, {}), (200, {"balance": "x"}), (200, {"balance": None}), (200, ValueError("no json"))):
+            with self.assertRaises(core._Fail) as err:
+                self.rf(bad, (200, self.RF_SINCE))
+            self.assertNotIn("sk-refu...test", str(err.exception))
+
     def test_deepseek(self):
         url = "https://api.deepseek.com/user/balance"
         e = {"base": "https://api.deepseek.com/v1", "key": "sk-deepseek-key"}
